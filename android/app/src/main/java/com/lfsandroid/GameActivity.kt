@@ -16,9 +16,13 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
-class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventListener {
+class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventListener, LfsNative.Listener {
 
     private lateinit var settings: SettingsStore
     private lateinit var surfaceView: SurfaceView
@@ -27,11 +31,12 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     private var accelSensor: Sensor? = null
 
     private val uiHandler = Handler(Looper.getMainLooper())
-    private var started = false
+    @Volatile private var started = false
+    @Volatile private var exiting = false
 
     private val fpsUpdater = object : Runnable {
         override fun run() {
-            if (started) {
+            if (started && !exiting) {
                 val fps = LfsNative.nativeGetFps()
                 val frames = LfsNative.nativeGetFrames()
                 controlsView.hudFpsText = String.format("%.1f FPS  #%d", fps, frames)
@@ -45,6 +50,8 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         settings = SettingsStore(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemUi()
+
+        LfsNative.listener = this
 
         val root = FrameLayout(this)
         surfaceView = SurfaceView(this)
@@ -64,6 +71,9 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
             },
             onQuickKey = { vk, down ->
                 LfsNative.nativeKeyEvent(vk, down, 0)
+            },
+            onExitRequested = {
+                exitToLauncher("Exited to launcher")
             }
         )
 
@@ -74,6 +84,69 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    }
+
+    private fun exitToLauncher(message: String?) {
+        if (exiting) return
+        exiting = true
+        uiHandler.removeCallbacks(fpsUpdater)
+        LfsNative.listener = null
+        Thread {
+            if (started) {
+                started = false
+                LfsNative.nativeStop()
+            }
+            runOnUiThread {
+                if (!message.isNullOrBlank()) {
+                    Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+                }
+                if (!isFinishing) finish()
+            }
+        }.start()
+    }
+
+    override fun onMessageBox(caption: String, text: String, flags: Int): Int {
+        if (exiting || isFinishing) return 1
+        val latch = CountDownLatch(1)
+        val result = AtomicInteger(1) // IDOK
+        runOnUiThread {
+            if (exiting || isFinishing) {
+                latch.countDown()
+                return@runOnUiThread
+            }
+            val builder = AlertDialog.Builder(this)
+                .setTitle(caption.ifBlank { "Live for Speed" })
+                .setMessage(text)
+                .setCancelable(false)
+
+            val type = flags and 0x0F
+            when (type) {
+                4 -> { // MB_YESNO
+                    builder.setPositiveButton("Yes") { _, _ -> result.set(6); latch.countDown() }
+                    builder.setNegativeButton("No") { _, _ -> result.set(7); latch.countDown() }
+                }
+                1 -> { // MB_OKCANCEL
+                    builder.setPositiveButton("OK") { _, _ -> result.set(1); latch.countDown() }
+                    builder.setNegativeButton("Cancel") { _, _ -> result.set(2); latch.countDown() }
+                }
+                else -> { // MB_OK
+                    builder.setPositiveButton("OK") { _, _ -> result.set(1); latch.countDown() }
+                }
+            }
+            builder.show()
+        }
+        try {
+            latch.await()
+        } catch (_: InterruptedException) {}
+        return result.get()
+    }
+
+    override fun onProcessExit(exitCode: Int, reason: String) {
+        runOnUiThread {
+            if (!exiting) {
+                exitToLauncher("LFS exited ($exitCode): $reason")
+            }
+        }
     }
 
     private fun hideSystemUi() {
@@ -101,8 +174,28 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         sensorManager?.unregisterListener(this)
     }
 
+    override fun onDestroy() {
+        uiHandler.removeCallbacks(fpsUpdater)
+        LfsNative.listener = null
+        if (started) {
+            started = false
+            LfsNative.nativeStop()
+        }
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        AlertDialog.Builder(this)
+            .setTitle("Exit Live for Speed?")
+            .setMessage("Return to launcher? You can export diagnostic logs from the launcher screen.")
+            .setPositiveButton("Exit to Launcher") { _, _ -> exitToLauncher(null) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
-        if (!started) {
+        if (!started && !exiting) {
             val res = settings.resolution
             started = LfsNative.nativeStart(
                 holder.surface,
@@ -126,14 +219,12 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        // Landscape orientation: Y axis tilts left/right (-5..+5 m/s^2 -> -1..+1)
         val raw = (event.values[1] / 5.5f).coerceIn(-1f, 1f)
         controlsView.updateTiltSteer(raw)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    // Physical USB / Bluetooth gamepad passthrough directly into DirectInput8 Wheel!
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if ((event.source and InputDevice.SOURCE_JOYSTICK) != 0 && event.action == MotionEvent.ACTION_MOVE) {
             val steer = event.getAxisValue(MotionEvent.AXIS_X)
@@ -146,6 +237,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            onBackPressed()
+            return true
+        }
         val vk = mapAndroidKeyToVk(keyCode)
         if (vk != 0) {
             LfsNative.nativeKeyEvent(vk, true, 0)
@@ -155,6 +250,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK) return true
         val vk = mapAndroidKeyToVk(keyCode)
         if (vk != 0) {
             LfsNative.nativeKeyEvent(vk, false, 0)
@@ -164,7 +260,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     private fun mapAndroidKeyToVk(code: Int): Int = when (code) {
-        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> 0x1B
+        KeyEvent.KEYCODE_ESCAPE -> 0x1B
         KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> 0x0D
         KeyEvent.KEYCODE_DPAD_UP -> 0x26
         KeyEvent.KEYCODE_DPAD_DOWN -> 0x28

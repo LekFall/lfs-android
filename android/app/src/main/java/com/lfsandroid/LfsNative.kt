@@ -3,8 +3,26 @@ package com.lfsandroid
 import android.view.Surface
 
 object LfsNative {
+    interface Listener {
+        fun onMessageBox(caption: String, text: String, flags: Int): Int
+        fun onProcessExit(exitCode: Int, reason: String)
+    }
+
+    @Volatile
+    var listener: Listener? = null
+
     init {
         System.loadLibrary("lfs_runtime")
+    }
+
+    @JvmStatic
+    fun onNativeMessageBox(caption: String, text: String, flags: Int): Int {
+        return listener?.onMessageBox(caption, text, flags) ?: 1
+    }
+
+    @JvmStatic
+    fun onNativeExit(exitCode: Int, reason: String) {
+        listener?.onProcessExit(exitCode, reason)
     }
 
     external fun nativeStart(

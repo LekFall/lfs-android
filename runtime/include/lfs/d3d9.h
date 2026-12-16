@@ -184,6 +184,15 @@ private:
     uint32_t depth_surf_va_ = 0;
     uint32_t backbuffer_w_ = 960;
     uint32_t backbuffer_h_ = 540;
+    uint32_t desktop_w_ = 960;
+    uint32_t desktop_h_ = 540;
+    struct DisplayMode {
+        uint32_t width;
+        uint32_t height;
+        uint32_t refresh_rate;
+        uint32_t format;
+    };
+    std::vector<DisplayMode> adapter_modes_;
     bool gl_ready_ = false;
     uint32_t frames_presented_ = 0;
     uint64_t shader_draws_ = 0;

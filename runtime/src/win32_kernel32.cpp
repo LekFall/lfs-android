@@ -738,13 +738,17 @@ void Win32State::register_kernel32() {
         c.set_ret(1);
     });
     K("SetProcessAffinityMask", 2, [](ThunkCall& c) { c.set_ret(1); });
-    K("ExitProcess", 1, [](ThunkCall& c) {
-        std::fprintf(stderr, "[KERNEL32] ExitProcess(%u)\n", c.arg(0));
-        c.cpu.request_stop(c.arg(0));
+    K("ExitProcess", 1, [this](ThunkCall& c) {
+        uint32_t code = c.arg(0);
+        std::fprintf(stderr, "[KERNEL32] ExitProcess(%u)\n", code);
+        if (platform_.on_process_exit) platform_.on_process_exit(code);
+        c.cpu.request_stop(code);
     });
-    K("TerminateProcess", 2, [](ThunkCall& c) {
-        std::fprintf(stderr, "[KERNEL32] TerminateProcess(%u)\n", c.arg(1));
-        c.cpu.request_stop(c.arg(1));
+    K("TerminateProcess", 2, [this](ThunkCall& c) {
+        uint32_t code = c.arg(1);
+        std::fprintf(stderr, "[KERNEL32] TerminateProcess(%u)\n", code);
+        if (platform_.on_process_exit) platform_.on_process_exit(code);
+        c.cpu.request_stop(code);
         c.set_ret(1);
     });
     K("CreateProcessA", 10, [](ThunkCall& c) {

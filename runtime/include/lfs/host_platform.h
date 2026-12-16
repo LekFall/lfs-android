@@ -23,8 +23,10 @@ struct HostPlatform {
     std::function<bool(uint32_t sample_rate, uint32_t channels)> init_audio;
     std::function<void(const int16_t* samples, size_t frame_count)> push_audio;
 
-    // Optional URL open / toast / logging
+    // Optional URL open / MessageBox / process exit / logging
     std::function<void(const std::string& url)> open_url;
+    std::function<int(const std::string& caption, const std::string& text, uint32_t flags)> on_message_box;
+    std::function<void(uint32_t exit_code)> on_process_exit;
     std::function<void(int level, const std::string& msg)> log;
 };
 

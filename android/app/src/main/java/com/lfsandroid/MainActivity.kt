@@ -50,10 +50,12 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         settings = SettingsStore(this)
 
-        // Default app-private game directory
+        // Preserve existing imported LFS game directory across APK upgrades
         val defaultDir = File(getExternalFilesDir(null), "LFS")
-        if (settings.gameDir.isEmpty()) {
-            settings.gameDir = defaultDir.absolutePath
+        if (settings.gameDir.isEmpty() || !isValidLfsDir(File(settings.gameDir))) {
+            if (isValidLfsDir(defaultDir) || settings.gameDir.isEmpty()) {
+                settings.gameDir = defaultDir.absolutePath
+            }
         }
 
         val root = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0F1115")) }
@@ -147,6 +149,11 @@ class MainActivity : AppCompatActivity() {
         col.addView(legalNote)
         root.addView(col)
         setContentView(root)
+        refreshUi()
+    }
+
+    override fun onResume() {
+        super.onResume()
         refreshUi()
     }
 

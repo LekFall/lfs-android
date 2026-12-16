@@ -126,6 +126,25 @@ void Win32State::register_user32() {
         thunks_.register_thunk(make_import_key("USER32.DLL", fn), nargs, std::move(h), cb);
     };
 
+    auto eff_screen_size = [this](uint32_t& out_w, uint32_t& out_h) {
+        uint32_t rw = platform_.screen_width;
+        uint32_t rh = platform_.screen_height;
+        if (rw < 640 || rh < 480) {
+            if (rw > 0 && rh > 0 && rh < 480) {
+                uint32_t sw = static_cast<uint32_t>((static_cast<uint64_t>(rw) * 480 + rh / 2) / rh);
+                sw = (sw + 1u) & ~1u;
+                out_w = (sw >= 640) ? sw : 640u;
+                out_h = 480u;
+            } else {
+                out_w = (rw >= 640) ? rw : 640u;
+                out_h = (rh >= 480) ? rh : 480u;
+            }
+        } else {
+            out_w = rw;
+            out_h = rh;
+        }
+    };
+
     // WNDCLASSW (40 bytes): style(0), lpfnWndProc(4), cbClsExtra(8), cbWndExtra(12),
     // hInstance(16), hIcon(20), hCursor(24), hbrBackground(28), lpszMenuName(32), lpszClassName(36)
     U("RegisterClassW", 1, [this](ThunkCall& c) {
@@ -141,15 +160,17 @@ void Win32State::register_user32() {
         c.set_ret(0xC001);
     });
 
-    U("CreateWindowExW", 12, [this](ThunkCall& c) {
+    U("CreateWindowExW", 12, [this, eff_screen_size](ThunkCall& c) {
         uint32_t ex_style = c.arg(0);
         std::string cls = c.arg(1) ? w2a(c.arg_wstr(1)) : "LFSWindow";
         std::string title = c.arg(2) ? w2a(c.arg_wstr(2)) : "Live for Speed";
         uint32_t style = c.arg(3);
+        uint32_t sw = 960, sh = 540;
+        eff_screen_size(sw, sh);
         int32_t w = static_cast<int32_t>(c.arg(6));
         int32_t h = static_cast<int32_t>(c.arg(7));
-        if (w <= 0 || w > 4096) w = static_cast<int32_t>(platform_.screen_width);
-        if (h <= 0 || h > 4096) h = static_cast<int32_t>(platform_.screen_height);
+        if (w <= 0 || w > 4096) w = static_cast<int32_t>(sw);
+        if (h <= 0 || h > 4096) h = static_cast<int32_t>(sh);
 
         uint32_t hwnd = 0;
         uint32_t wndproc = 0;
@@ -166,8 +187,8 @@ void Win32State::register_user32() {
             win.wndproc = wndproc;
             win.style = style;
             win.ex_style = ex_style;
-            win.width = static_cast<int32_t>(platform_.screen_width);
-            win.height = static_cast<int32_t>(platform_.screen_height);
+            win.width = static_cast<int32_t>(sw);
+            win.height = static_cast<int32_t>(sh);
             windows_[hwnd] = win;
             if (main_hwnd_ == 0) main_hwnd_ = hwnd;
         }
@@ -176,7 +197,7 @@ void Win32State::register_user32() {
 
         if (wndproc) {
             c.cpu.call_stdcall(wndproc, {hwnd, WM_CREATE, 0, 0});
-            uint32_t sz_lp = (platform_.screen_height << 16) | (platform_.screen_width & 0xFFFF);
+            uint32_t sz_lp = (sh << 16) | (sw & 0xFFFF);
             c.cpu.call_stdcall(wndproc, {hwnd, WM_SIZE, 0, sz_lp});
             c.cpu.call_stdcall(wndproc, {hwnd, WM_ACTIVATEAPP, 1, 0});
             c.cpu.call_stdcall(wndproc, {hwnd, WM_ACTIVATE, 1, 0});
@@ -251,14 +272,14 @@ void Win32State::register_user32() {
         else if (idx == -21) c.set_ret(it->second.userdata);
         else c.set_ret(0);
     });
-    U("GetClientRect", 2, [this](ThunkCall& c) {
+    U("GetClientRect", 2, [eff_screen_size](ThunkCall& c) {
         uint32_t rect_va = c.arg(1);
-        int32_t w = static_cast<int32_t>(platform_.screen_width);
-        int32_t h = static_cast<int32_t>(platform_.screen_height);
+        uint32_t sw = 960, sh = 540;
+        eff_screen_size(sw, sh);
         c.mem.write<int32_t>(rect_va + 0, 0);
         c.mem.write<int32_t>(rect_va + 4, 0);
-        c.mem.write<int32_t>(rect_va + 8, w);
-        c.mem.write<int32_t>(rect_va + 12, h);
+        c.mem.write<int32_t>(rect_va + 8, static_cast<int32_t>(sw));
+        c.mem.write<int32_t>(rect_va + 12, static_cast<int32_t>(sh));
         c.set_ret(1);
     });
     U("AdjustWindowRectEx", 4, [](ThunkCall& c) { c.set_ret(1); });
@@ -350,23 +371,32 @@ void Win32State::register_user32() {
     U("FillRect", 3, [](ThunkCall& c) { c.set_ret(1); });
     U("ValidateRgn", 2, [](ThunkCall& c) { c.set_ret(1); });
     U("DrawTextW", 5, [](ThunkCall& c) { c.set_ret(16); });
-    U("MessageBoxA", 4, [](ThunkCall& c) {
-        std::fprintf(stderr, "[USER32] MessageBoxA(caption='%s', text='%s')\n",
-                     c.arg_cstr(2).c_str(), c.arg_cstr(1).c_str());
-        c.set_ret(1); // IDOK
+    U("MessageBoxA", 4, [this](ThunkCall& c) {
+        std::string text = c.arg_cstr(1);
+        std::string caption = c.arg_cstr(2);
+        uint32_t flags = c.arg(3);
+        std::fprintf(stderr, "[USER32] MessageBoxA(caption='%s', text='%s', flags=0x%x)\n",
+                     caption.c_str(), text.c_str(), flags);
+        int res = 1; // IDOK
+        if (platform_.on_message_box) {
+            res = platform_.on_message_box(caption, text, flags);
+        }
+        c.set_ret(static_cast<uint32_t>(res));
     });
 
     // System metrics & icons
     U("LoadIconA", 2, [](ThunkCall& c) { c.set_ret(0x00010001); });
     U("LoadCursorA", 2, [](ThunkCall& c) { c.set_ret(0x00010002); });
-    U("GetSystemMetrics", 1, [this](ThunkCall& c) {
+    U("GetSystemMetrics", 1, [eff_screen_size](ThunkCall& c) {
+        uint32_t sw = 960, sh = 540;
+        eff_screen_size(sw, sh);
         int32_t idx = static_cast<int32_t>(c.arg(0));
         switch (idx) {
-            case 0: c.set_ret(platform_.screen_width); break;  // SM_CXSCREEN
-            case 1: c.set_ret(platform_.screen_height); break; // SM_CYSCREEN
-            case 78: c.set_ret(platform_.screen_width); break; // SM_CXVIRTUALSCREEN
-            case 79: c.set_ret(platform_.screen_height); break;// SM_CYVIRTUALSCREEN
-            case 80: c.set_ret(1); break;                      // SM_CMONITORS
+            case 0: c.set_ret(sw); break;  // SM_CXSCREEN
+            case 1: c.set_ret(sh); break;  // SM_CYSCREEN
+            case 78: c.set_ret(sw); break; // SM_CXVIRTUALSCREEN
+            case 79: c.set_ret(sh); break; // SM_CYVIRTUALSCREEN
+            case 80: c.set_ret(1); break;  // SM_CMONITORS
             default: c.set_ret(0); break;
         }
     });
@@ -436,16 +466,60 @@ void Win32State::register_user32() {
         c.set_ret(c.arg(1));
     });
     U("MonitorFromWindow", 2, [](ThunkCall& c) { c.set_ret(0x00010010); });
-    U("GetMonitorInfoA", 2, [this](ThunkCall& c) {
+    U("MonitorFromRect", 2, [](ThunkCall& c) { c.set_ret(0x00010010); });
+    U("MonitorFromPoint", 3, [](ThunkCall& c) { c.set_ret(0x00010010); });
+    U("EnumDisplayMonitors", 4, [eff_screen_size](ThunkCall& c) {
+        uint32_t hdc = c.arg(0), cb_fn = c.arg(2), dw_data = c.arg(3);
+        if (cb_fn) {
+            uint32_t sw = 960, sh = 540;
+            eff_screen_size(sw, sh);
+            uint32_t rc = c.mem.heap_alloc(16, true);
+            c.mem.write<int32_t>(rc + 8, static_cast<int32_t>(sw));
+            c.mem.write<int32_t>(rc + 12, static_cast<int32_t>(sh));
+            c.cpu.call_stdcall(cb_fn, {0x00010010, hdc, rc, dw_data});
+            c.mem.heap_free(rc);
+        }
+        c.set_ret(1);
+    }, /*may_callback=*/true);
+    auto fill_monitor_info = [eff_screen_size](ThunkCall& c, bool wide) {
         uint32_t va = c.arg(1);
+        uint32_t sw = 960, sh = 540;
+        eff_screen_size(sw, sh);
         if (va && c.mem.to_host(va, 40)) {
-            int32_t w = static_cast<int32_t>(platform_.screen_width);
-            int32_t h = static_cast<int32_t>(platform_.screen_height);
+            uint32_t cb = c.mem.read<uint32_t>(va);
             c.mem.write<int32_t>(va + 4, 0);  c.mem.write<int32_t>(va + 8, 0);
-            c.mem.write<int32_t>(va + 12, w); c.mem.write<int32_t>(va + 16, h);
+            c.mem.write<int32_t>(va + 12, static_cast<int32_t>(sw));
+            c.mem.write<int32_t>(va + 16, static_cast<int32_t>(sh));
             c.mem.write<int32_t>(va + 20, 0); c.mem.write<int32_t>(va + 24, 0);
-            c.mem.write<int32_t>(va + 28, w); c.mem.write<int32_t>(va + 32, h);
+            c.mem.write<int32_t>(va + 28, static_cast<int32_t>(sw));
+            c.mem.write<int32_t>(va + 32, static_cast<int32_t>(sh));
             c.mem.write<uint32_t>(va + 36, 1); // MONITORINFOF_PRIMARY
+            if (!wide && cb >= 72) {
+                c.mem.write_cstr(va + 40, "\\\\.\\DISPLAY1", 32);
+            } else if (wide && cb >= 104) {
+                const char* dev = "\\\\.\\DISPLAY1";
+                for (uint32_t i = 0; dev[i]; ++i) c.mem.write<uint16_t>(va + 40 + i * 2, dev[i]);
+                c.mem.write<uint16_t>(va + 40 + 24, 0);
+            }
+        }
+        c.set_ret(1);
+    };
+    U("GetMonitorInfoA", 2, [fill_monitor_info](ThunkCall& c) { fill_monitor_info(c, false); });
+    U("GetMonitorInfoW", 2, [fill_monitor_info](ThunkCall& c) { fill_monitor_info(c, true); });
+    U("EnumDisplaySettingsA", 3, [eff_screen_size](ThunkCall& c) {
+        uint32_t mode_num = c.arg(1), dm_va = c.arg(2);
+        uint32_t sw = 960, sh = 540;
+        eff_screen_size(sw, sh);
+        if (mode_num != 0xFFFFFFFFu && mode_num != 0xFFFFFFFEu && mode_num > 0) {
+            c.set_ret(0);
+            return;
+        }
+        if (dm_va && c.mem.to_host(dm_va, 156)) {
+            c.mem.write<uint32_t>(dm_va + 40, 0x001C0000u); // DM_BITSPERPEL|PELSWIDTH|PELSHEIGHT|DISPLAYFREQUENCY
+            c.mem.write<uint32_t>(dm_va + 104, 32);         // dmBitsPerPel
+            c.mem.write<uint32_t>(dm_va + 108, sw);         // dmPelsWidth
+            c.mem.write<uint32_t>(dm_va + 112, sh);         // dmPelsHeight
+            c.mem.write<uint32_t>(dm_va + 120, 60);         // dmDisplayFrequency
         }
         c.set_ret(1);
     });

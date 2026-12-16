@@ -841,10 +841,51 @@ void D3d9Backend::draw_common(uint32_t prim_type, uint32_t prim_count,
 }
 
 bool D3d9Backend::init() {
-    backbuffer_w_ = win32_.platform().screen_width;
-    backbuffer_h_ = win32_.platform().screen_height;
+    // LFS strictly filters EnumAdapterModes to Width >= 640 && Height >= 480 (0x280 x 0x1e0).
+    // Normalize requested desktop mode while preserving widescreen aspect when height < 480.
+    uint32_t req_w = win32_.platform().screen_width;
+    uint32_t req_h = win32_.platform().screen_height;
+    if (req_w < 640 || req_h < 480) {
+        if (req_w > 0 && req_h > 0 && req_h < 480) {
+            uint32_t scaled_w = static_cast<uint32_t>(std::lround(static_cast<double>(req_w) * 480.0 / req_h));
+            scaled_w = (scaled_w + 1u) & ~1u; // even width
+            desktop_w_ = std::max<uint32_t>(scaled_w, 640);
+            desktop_h_ = 480;
+        } else {
+            desktop_w_ = std::max<uint32_t>(req_w, 640);
+            desktop_h_ = std::max<uint32_t>(req_h, 480);
+        }
+        std::fprintf(stderr, "[D3D9] Requested %ux%u is below LFS minimum 640x480; exposing virtual desktop mode %ux%u\n",
+                     req_w, req_h, desktop_w_, desktop_h_);
+    } else {
+        desktop_w_ = req_w;
+        desktop_h_ = req_h;
+    }
+
+    backbuffer_w_ = desktop_w_;
+    backbuffer_h_ = desktop_h_;
     vp_w_ = static_cast<int32_t>(backbuffer_w_);
     vp_h_ = static_cast<int32_t>(backbuffer_h_);
+
+    // Build real deduplicated D3DFMT_X8R8G8B8 display mode table (all >= 640x480)
+    adapter_modes_.clear();
+    auto add_mode = [&](uint32_t w, uint32_t h) {
+        if (w < 640 || h < 480) return;
+        for (const auto& m : adapter_modes_) {
+            if (m.width == w && m.height == h) return;
+        }
+        adapter_modes_.push_back(DisplayMode{w, h, 60, D3DFMT_X8R8G8B8});
+    };
+    add_mode(desktop_w_, desktop_h_);
+    add_mode(640, 480);
+    add_mode(800, 600);
+    add_mode(854, 480);
+    add_mode(960, 540);
+    add_mode(1024, 576);
+    add_mode(1280, 720);
+
+    std::fprintf(stderr, "[D3D9] Virtual adapter 0 ready: desktop=%ux%u@60Hz X8R8G8B8, %zu modes enumerated\n",
+                 desktop_w_, desktop_h_, adapter_modes_.size());
 
     using M = std::tuple<std::string, uint16_t, std::function<void(ThunkCall&)>>;
     auto noop_ok = [](ThunkCall& c) { c.set_ret(0); };
@@ -1722,6 +1763,30 @@ bool D3d9Backend::init() {
     vt_device_ = build_vtable("IDirect3DDevice9", dev_methods);
 
     // --- IDirect3D9 (17 methods, exact verified slots 0..16!) ---
+    auto is_supported_tex_or_rt_fmt = [](uint32_t fmt) -> bool {
+        switch (fmt) {
+            case D3DFMT_R8G8B8:
+            case D3DFMT_A8R8G8B8:
+            case D3DFMT_X8R8G8B8:
+            case D3DFMT_R5G6B5:
+            case D3DFMT_X1R5G5B5:
+            case D3DFMT_A1R5G5B5:
+            case D3DFMT_A4R4G4B4:
+            case D3DFMT_A8:
+            case D3DFMT_L8:
+            case D3DFMT_A8L8:
+            case D3DFMT_D16:
+            case D3DFMT_D24S8:
+            case D3DFMT_D24X8:
+            case 0x31545844u: // DXT1
+            case 0x33545844u: // DXT3
+            case 0x35545844u: // DXT5
+                return true;
+            default:
+                return false;
+        }
+    };
+
     vt_d3d9_ = build_vtable("IDirect3D9", {
         M{"QueryInterface", 3, noop_ok},
         M{"AddRef", 1, ref_one},
@@ -1729,48 +1794,93 @@ bool D3d9Backend::init() {
         M{"RegisterSoftwareDevice", 2, noop_ok},
         M{"GetAdapterCount", 1, [](ThunkCall& c) { c.set_ret(1); }},
         M{"GetAdapterIdentifier", 4, [](ThunkCall& c) {
-            uint32_t id_va = c.arg(3);
-            if (id_va && c.mem.to_host(id_va, 1100)) {
-                std::memset(c.mem.to_host(id_va, 1100), 0, 1100);
-                c.mem.write_cstr(id_va + 0, "lfs_gles3.dll", 512);
-                c.mem.write_cstr(id_va + 512, "LFS-Android OpenGL ES 3.2 (Mali-G57)", 512);
-                c.mem.write<uint32_t>(id_va + 1064, 0x13B5); // ARM Mali VendorId
-                c.mem.write<uint32_t>(id_va + 1068, 0x9093); // Mali-G57
+            uint32_t adapter = c.arg(1), id_va = c.arg(3);
+            if (adapter != 0 || !id_va || !c.mem.to_host(id_va, 1100)) {
+                c.set_ret(0x8876086Cu); // D3DERR_INVALIDCALL
+                return;
             }
+            std::memset(c.mem.to_host(id_va, 1100), 0, 1100);
+            c.mem.write_cstr(id_va + 0, "lfs_gles3.dll", 512);
+            c.mem.write_cstr(id_va + 512, "LFS-Android OpenGL ES 3.2 (Mali-G57)", 512);
+            c.mem.write<uint32_t>(id_va + 1064, 0x13B5); // ARM Mali VendorId
+            c.mem.write<uint32_t>(id_va + 1068, 0x9093); // Mali-G57
             c.set_ret(0);
         }},
-        M{"GetAdapterModeCount", 3, [](ThunkCall& c) { c.set_ret(1); }},
+        M{"GetAdapterModeCount", 3, [this](ThunkCall& c) {
+            uint32_t adapter = c.arg(1), fmt = c.arg(2);
+            uint32_t count = (adapter == 0 && fmt == D3DFMT_X8R8G8B8)
+                                 ? static_cast<uint32_t>(adapter_modes_.size())
+                                 : 0u;
+            std::fprintf(stderr, "[D3D9] GetAdapterModeCount(adapter=%u, fmt=%u) -> %u\n", adapter, fmt, count);
+            c.set_ret(count);
+        }},
         M{"EnumAdapterModes", 5, [this](ThunkCall& c) {
-            uint32_t mode_va = c.arg(4);
-            if (mode_va) {
-                c.mem.write<uint32_t>(mode_va + 0, backbuffer_w_);
-                c.mem.write<uint32_t>(mode_va + 4, backbuffer_h_);
-                c.mem.write<uint32_t>(mode_va + 8, 60);
-                c.mem.write<uint32_t>(mode_va + 12, D3DFMT_X8R8G8B8);
+            uint32_t adapter = c.arg(1), fmt = c.arg(2), idx = c.arg(3), mode_va = c.arg(4);
+            if (adapter != 0 || fmt != D3DFMT_X8R8G8B8 || idx >= adapter_modes_.size() || !mode_va) {
+                c.set_ret(0x8876086Cu); // D3DERR_INVALIDCALL
+                return;
             }
+            const auto& m = adapter_modes_[idx];
+            c.mem.write<uint32_t>(mode_va + 0, m.width);
+            c.mem.write<uint32_t>(mode_va + 4, m.height);
+            c.mem.write<uint32_t>(mode_va + 8, m.refresh_rate);
+            c.mem.write<uint32_t>(mode_va + 12, m.format);
+            std::fprintf(stderr, "[D3D9] EnumAdapterModes(idx=%u, fmt=%u) -> %ux%u@%uHz\n",
+                         idx, fmt, m.width, m.height, m.refresh_rate);
             c.set_ret(0);
         }},
         M{"GetAdapterDisplayMode", 3, [this](ThunkCall& c) {
-            uint32_t mode_va = c.arg(2);
-            if (mode_va) {
-                c.mem.write<uint32_t>(mode_va + 0, backbuffer_w_);
-                c.mem.write<uint32_t>(mode_va + 4, backbuffer_h_);
-                c.mem.write<uint32_t>(mode_va + 8, 60);
-                c.mem.write<uint32_t>(mode_va + 12, D3DFMT_X8R8G8B8);
-            }
+            uint32_t adapter = c.arg(1), mode_va = c.arg(2);
+            if (adapter != 0 || !mode_va) { c.set_ret(0x8876086Cu); return; }
+            c.mem.write<uint32_t>(mode_va + 0, desktop_w_);
+            c.mem.write<uint32_t>(mode_va + 4, desktop_h_);
+            c.mem.write<uint32_t>(mode_va + 8, 60);
+            c.mem.write<uint32_t>(mode_va + 12, D3DFMT_X8R8G8B8);
+            std::fprintf(stderr, "[D3D9] GetAdapterDisplayMode(adapter=%u) -> %ux%u@60Hz fmt=%u\n",
+                         adapter, desktop_w_, desktop_h_, D3DFMT_X8R8G8B8);
             c.set_ret(0);
         }},
-        M{"CheckDeviceType", 6, noop_ok},
-        M{"CheckDeviceFormat", 7, noop_ok},
-        M{"CheckDeviceMultiSampleType", 7, [](ThunkCall& c) {
-            uint32_t ms = c.arg(4);
-            if (c.arg(6)) c.mem.write<uint32_t>(c.arg(6), 1);
-            c.set_ret(ms <= 1 ? 0u : 0x8876086Au); // Only non-MSAA for clean/fast Mali-G57
+        M{"CheckDeviceType", 6, [](ThunkCall& c) {
+            // (this, Adapter, DevType, AdapterFormat, BackBufferFormat, bWindowed)
+            uint32_t adapter = c.arg(1), dev_type = c.arg(2);
+            uint32_t afmt = c.arg(3), bfmt = c.arg(4);
+            bool ok = (adapter == 0) && (dev_type == 1) && (afmt == D3DFMT_X8R8G8B8) &&
+                      (bfmt == D3DFMT_X8R8G8B8 || bfmt == D3DFMT_A8R8G8B8);
+            c.set_ret(ok ? 0u : 0x8876086Au); // D3D_OK or D3DERR_NOTAVAILABLE
         }},
-        M{"CheckDepthStencilMatch", 6, noop_ok},
-        M{"CheckDeviceFormatConversion", 5, noop_ok},
-        M{"GetDeviceCaps", 4, [fill_caps](ThunkCall& c) { fill_caps(c.arg(3)); c.set_ret(0); }},
-        M{"GetAdapterMonitor", 2, [](ThunkCall& c) { c.set_ret(0x00010010); }},
+        M{"CheckDeviceFormat", 7, [is_supported_tex_or_rt_fmt](ThunkCall& c) {
+            // (this, Adapter, DevType, AdapterFormat, Usage, RType, CheckFormat)
+            uint32_t adapter = c.arg(1), dev_type = c.arg(2), afmt = c.arg(3), check_fmt = c.arg(6);
+            bool ok = (adapter == 0) && (dev_type == 1) && (afmt == D3DFMT_X8R8G8B8) &&
+                      is_supported_tex_or_rt_fmt(check_fmt);
+            c.set_ret(ok ? 0u : 0x8876086Au);
+        }},
+        M{"CheckDeviceMultiSampleType", 7, [](ThunkCall& c) {
+            uint32_t adapter = c.arg(1), dev_type = c.arg(2), fmt = c.arg(3), ms = c.arg(5);
+            if (c.arg(6)) c.mem.write<uint32_t>(c.arg(6), 1);
+            bool ok = (adapter == 0) && (dev_type == 1) && (ms <= 1) &&
+                      (fmt == D3DFMT_X8R8G8B8 || fmt == D3DFMT_A8R8G8B8 ||
+                       fmt == D3DFMT_D24S8 || fmt == D3DFMT_D24X8 || fmt == D3DFMT_D16);
+            c.set_ret(ok ? 0u : 0x8876086Au);
+        }},
+        M{"CheckDepthStencilMatch", 6, [](ThunkCall& c) {
+            // (this, Adapter, DevType, AdapterFormat, RenderTargetFormat, DepthStencilFormat)
+            uint32_t adapter = c.arg(1), dev_type = c.arg(2), afmt = c.arg(3), rt_fmt = c.arg(4), ds_fmt = c.arg(5);
+            bool ok = (adapter == 0) && (dev_type == 1) && (afmt == D3DFMT_X8R8G8B8) &&
+                      (rt_fmt == D3DFMT_X8R8G8B8 || rt_fmt == D3DFMT_A8R8G8B8) &&
+                      (ds_fmt == D3DFMT_D24S8 || ds_fmt == D3DFMT_D24X8 || ds_fmt == D3DFMT_D16);
+            c.set_ret(ok ? 0u : 0x8876086Au);
+        }},
+        M{"CheckDeviceFormatConversion", 5, [](ThunkCall& c) {
+            uint32_t adapter = c.arg(1), dev_type = c.arg(2);
+            c.set_ret((adapter == 0 && dev_type == 1) ? 0u : 0x8876086Au);
+        }},
+        M{"GetDeviceCaps", 4, [fill_caps](ThunkCall& c) {
+            if (c.arg(1) != 0 || c.arg(2) != 1) { c.set_ret(0x8876086Au); return; }
+            fill_caps(c.arg(3));
+            c.set_ret(0);
+        }},
+        M{"GetAdapterMonitor", 2, [](ThunkCall& c) { c.set_ret(c.arg(1) == 0 ? 0x00010010u : 0u); }},
         M{"CreateDevice", 7, [this](ThunkCall& c) {
             uint32_t pp_va = c.arg(5), pp_dev = c.arg(6);
             if (pp_va) {

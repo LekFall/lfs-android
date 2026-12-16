@@ -47,6 +47,9 @@ else()
     add_executable(test_shaders tests/test_shaders.cpp)
     target_link_libraries(test_shaders PRIVATE lfs_core)
 
+    add_executable(test_d3d9_modes tests/test_d3d9_modes.cpp)
+    target_link_libraries(test_d3d9_modes PRIVATE lfs_core)
+
     add_executable(lfs_runner src/main_linux.cpp)
     target_link_libraries(lfs_runner PRIVATE lfs_core)
 endif()

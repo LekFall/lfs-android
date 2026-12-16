@@ -56,8 +56,8 @@ int main() {
     std::printf("[PASS] Test 1: direct call_stdcall(32) = %u\n", r1);
 
     // Test 2: FS:[0x18] TEB read + thunk call + nested callback thunk + x87 FPU!
-    // Data at 0x00403000: float a=3.5f, b=2.0f, out=0.0f
-    const uint32_t data_addr = 0x00403000;
+    // Writable data in heap (since 0x00400000..0x00587000 is properly W^X R|X!)
+    const uint32_t data_addr = mem.heap_alloc(64, true);
     mem.write<float>(data_addr + 0, 3.5f);
     mem.write<float>(data_addr + 4, 2.0f);
     mem.write<float>(data_addr + 8, 0.0f);

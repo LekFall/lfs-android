@@ -19,7 +19,8 @@ class TouchControlsView(
     private val settings: SettingsStore,
     private val onControlsChanged: (steer: Float, throttle: Float, brake: Float, clutch: Float, handbrake: Float, buttons: Int) -> Unit,
     private val onMenuTouch: (action: Int, normX: Float, normY: Float) -> Unit,
-    private val onQuickKey: (vk: Int, down: Boolean) -> Unit
+    private val onQuickKey: (vk: Int, down: Boolean) -> Unit,
+    private val onExitRequested: () -> Unit
 ) : View(context) {
 
     var menuTouchMode: Boolean = true
@@ -58,6 +59,7 @@ class TouchControlsView(
     private var steerBtnRightId = -1
 
     // Layout rects recomputed in onSizeChanged
+    private val rectExitBtn = RectF()
     private val rectModeBtn = RectF()
     private val rectEscBtn = RectF()
     private val rectCamBtn = RectF()
@@ -108,8 +110,9 @@ class TouchControlsView(
         val pad = hf * 0.03f
         val topH = hf * 0.11f
 
-        // Top HUD buttons
-        rectModeBtn.set(pad, pad, pad + wf * 0.14f, pad + topH)
+        // Top HUD buttons (independent EXIT button always accessible on far left)
+        rectExitBtn.set(pad, pad, pad + wf * 0.09f, pad + topH)
+        rectModeBtn.set(rectExitBtn.right + pad * 0.6f, pad, rectExitBtn.right + pad * 0.6f + wf * 0.14f, pad + topH)
         rectEscBtn.set(rectModeBtn.right + pad * 0.6f, pad, rectModeBtn.right + pad * 0.6f + wf * 0.08f, pad + topH)
         rectCamBtn.set(rectEscBtn.right + pad * 0.6f, pad, rectEscBtn.right + pad * 0.6f + wf * 0.08f, pad + topH)
         rectResetBtn.set(rectCamBtn.right + pad * 0.6f, pad, rectCamBtn.right + pad * 0.6f + wf * 0.09f, pad + topH)
@@ -142,6 +145,7 @@ class TouchControlsView(
         super.onDraw(canvas)
 
         // Always draw compact top bar
+        drawPill(canvas, rectExitBtn, "EXIT", Color.argb(210, 185, 38, 38))
         drawPill(canvas, rectModeBtn, if (menuTouchMode) "MENU TOUCH" else "DRIVE MODE",
             if (menuTouchMode) Color.argb(190, 230, 120, 25) else Color.argb(175, 35, 165, 95))
         drawPill(canvas, rectEscBtn, "ESC", Color.argb(145, 45, 52, 65))
@@ -255,6 +259,10 @@ class TouchControlsView(
 
         // Top HUD buttons work in BOTH menu and drive mode
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (rectExitBtn.contains(x, y)) {
+                onExitRequested()
+                return true
+            }
             if (rectModeBtn.contains(x, y)) {
                 menuTouchMode = !menuTouchMode
                 return true
