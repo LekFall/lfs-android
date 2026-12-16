@@ -13,6 +13,12 @@ add_library(lfs_core STATIC
     src/win32_user32.cpp
     src/win32_gdi32.cpp
     src/win32_misc.cpp
+    src/hlsl_to_glsl.cpp
+    src/d3d9_gles3.cpp
+    src/d3dx9.cpp
+    src/dinput8.cpp
+    src/dsound8.cpp
+    src/runtime.cpp
 )
 
 target_include_directories(lfs_core PUBLIC
@@ -37,4 +43,10 @@ else()
 
     add_executable(test_boot tests/test_boot.cpp)
     target_link_libraries(test_boot PRIVATE lfs_core)
+
+    add_executable(test_shaders tests/test_shaders.cpp)
+    target_link_libraries(test_shaders PRIVATE lfs_core)
+
+    add_executable(lfs_runner src/main_linux.cpp)
+    target_link_libraries(lfs_runner PRIVATE lfs_core)
 endif()

@@ -25,12 +25,12 @@ bool GuestMemory::init() {
         uint32_t perms;
     };
     const Spec specs[] = {
-        {IMAGE_BASE, IMAGE_SIZE, 7}, // R|W|X (LFS code + rdata + data + rsrc)
+        {IMAGE_BASE, IMAGE_SIZE, 7}, // R|W|X initially for PE load; cpu maps code R|X, data R|W
         {SYS_BASE,   SYS_SIZE,   3}, // R|W
         {STACK_BASE, STACK_SIZE, 3}, // R|W
         {THUNK_BASE, THUNK_SIZE, 5}, // R|X
         {COM_BASE,   COM_SIZE,   3}, // R|W
-        {HEAP_BASE,  HEAP_SIZE,  7}, // R|W|X (allow RWX VirtualAlloc if ever used)
+        {HEAP_BASE,  HEAP_SIZE,  3}, // R|W (NO EXEC -> zero QEMU SMC overhead!)
     };
 
     for (const auto& s : specs) {
@@ -54,7 +54,8 @@ void GuestMemory::shutdown() {
     }
     regions_.clear();
     live_allocs_.clear();
-    free_blocks_.clear();
+    free_by_addr_.clear();
+    free_by_size_.clear();
     heap_bump_ = HEAP_BASE;
     sys_cursor_ = SYS_BASE + 0x10000;
     com_cursor_ = COM_BASE;
@@ -174,24 +175,28 @@ uint32_t GuestMemory::heap_alloc(uint32_t size, bool zero_init, uint32_t align) 
     if (align < 16) align = 16;
     uint32_t actual_size = align_up(size, 16);
 
-    // First-fit from free list if alignment matches
-    for (size_t i = 0; i < free_blocks_.size(); ++i) {
-        auto& b = free_blocks_[i];
-        if ((b.addr % align) == 0 && b.size >= actual_size) {
-            uint32_t addr = b.addr;
-            uint32_t rem = b.size - actual_size;
-            if (rem >= 64) {
-                b.addr += actual_size;
-                b.size = rem;
+    // O(log N) best-fit lookup for standard 16-byte alignment (or exact match)
+    if (align == 16) {
+        auto it = free_by_size_.lower_bound(actual_size);
+        if (it != free_by_size_.end()) {
+            uint32_t bsize = it->first;
+            uint32_t baddr = it->second;
+            free_by_size_.erase(it);
+            free_by_addr_.erase(baddr);
+
+            uint32_t rem = bsize - actual_size;
+            if (rem >= 32) {
+                uint32_t raddr = baddr + actual_size;
+                free_by_addr_[raddr] = rem;
+                free_by_size_.emplace(rem, raddr);
             } else {
-                actual_size = b.size;
-                free_blocks_.erase(free_blocks_.begin() + static_cast<ptrdiff_t>(i));
+                actual_size = bsize;
             }
-            live_allocs_[addr] = actual_size;
+            live_allocs_[baddr] = actual_size;
             if (zero_init) {
-                if (void* p = to_host(addr, actual_size)) std::memset(p, 0, actual_size);
+                if (void* p = to_host(baddr, actual_size)) std::memset(p, 0, actual_size);
             }
-            return addr;
+            return baddr;
         }
     }
 
@@ -232,23 +237,33 @@ bool GuestMemory::heap_free(uint32_t addr) {
     if (it == live_allocs_.end()) return false;
     uint32_t sz = it->second;
     live_allocs_.erase(it);
-    free_blocks_.push_back(Block{addr, sz, true});
 
-    // Periodic coalescing to avoid fragmentation
-    if (free_blocks_.size() > 256) {
-        std::sort(free_blocks_.begin(), free_blocks_.end(),
-                  [](const Block& a, const Block& b) { return a.addr < b.addr; });
-        std::vector<Block> merged;
-        merged.reserve(free_blocks_.size());
-        for (const auto& b : free_blocks_) {
-            if (!merged.empty() && merged.back().addr + merged.back().size == b.addr) {
-                merged.back().size += b.size;
-            } else {
-                merged.push_back(b);
-            }
+    auto erase_size_entry = [&](uint32_t a, uint32_t s) {
+        auto range = free_by_size_.equal_range(s);
+        for (auto sit = range.first; sit != range.second; ++sit) {
+            if (sit->second == a) { free_by_size_.erase(sit); break; }
         }
-        free_blocks_.swap(merged);
+    };
+
+    // O(log N) immediate coalescing with neighbors
+    auto next_it = free_by_addr_.lower_bound(addr);
+    if (next_it != free_by_addr_.end() && addr + sz == next_it->first) {
+        erase_size_entry(next_it->first, next_it->second);
+        sz += next_it->second;
+        next_it = free_by_addr_.erase(next_it);
     }
+    if (next_it != free_by_addr_.begin()) {
+        auto prev_it = std::prev(next_it);
+        if (prev_it->first + prev_it->second == addr) {
+            erase_size_entry(prev_it->first, prev_it->second);
+            addr = prev_it->first;
+            sz += prev_it->second;
+            free_by_addr_.erase(prev_it);
+        }
+    }
+
+    free_by_addr_[addr] = sz;
+    free_by_size_.emplace(sz, addr);
     return true;
 }
 

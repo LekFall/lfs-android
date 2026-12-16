@@ -60,6 +60,17 @@ public:
 
         // Map all shared guest memory regions directly backed by host pointers (zero copy!)
         for (const auto& r : mem_.regions()) {
+            if (r.guest_base == GuestMemory::IMAGE_BASE) {
+                // Split PE image into R|X code (.text <= 0x187000) and R|W data (rest)
+                // so writes to LFS globals in .data never trigger QEMU SMC checks!
+                constexpr uint32_t CODE_SPLIT = 0x00187000;
+                err = uc_mem_map_ptr(uc_, r.guest_base, CODE_SPLIT, UC_PROT_READ | UC_PROT_EXEC, r.host_ptr);
+                if (err != UC_ERR_OK) return false;
+                err = uc_mem_map_ptr(uc_, r.guest_base + CODE_SPLIT, r.size - CODE_SPLIT,
+                                     UC_PROT_READ | UC_PROT_WRITE, r.host_ptr + CODE_SPLIT);
+                if (err != UC_ERR_OK) return false;
+                continue;
+            }
             uint32_t uc_perms = UC_PROT_NONE;
             if (r.perms & 1) uc_perms |= UC_PROT_READ;
             if (r.perms & 2) uc_perms |= UC_PROT_WRITE;

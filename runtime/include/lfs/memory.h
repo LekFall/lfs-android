@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -115,10 +116,11 @@ private:
     uint32_t com_cursor_ = COM_BASE;
     bool thread_slots_[MAX_THREADS] = {};
 
-    // Free-list allocator over HEAP_BASE..HEAP_BASE+HEAP_SIZE
+    // O(log N) coalescing best-fit allocator over HEAP_BASE..HEAP_BASE+HEAP_SIZE
     uint32_t heap_bump_ = HEAP_BASE;
     std::unordered_map<uint32_t, uint32_t> live_allocs_; // addr -> usable size
-    std::vector<Block> free_blocks_;
+    std::map<uint32_t, uint32_t> free_by_addr_;          // addr -> size
+    std::multimap<uint32_t, uint32_t> free_by_size_;     // size -> addr
 };
 
 } // namespace lfs
