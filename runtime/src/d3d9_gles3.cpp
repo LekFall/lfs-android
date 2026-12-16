@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <tuple>
 
 namespace lfs {
@@ -581,11 +583,80 @@ void D3d9Backend::bind_program_and_uniforms(bool is_rhw) {
             if (ivs != shaders_.end() && ips != shaders_.end() &&
                 ivs->second->gl_shader && ips->second->gl_shader) {
                 GLuint p = glCreateProgram();
-                glAttachShader(p, ivs->second->gl_shader);
-                glAttachShader(p, ips->second->gl_shader);
-                glLinkProgram(p);
-                GLint ok = 0;
-                glGetProgramiv(p, GL_LINK_STATUS, &ok);
+                bool loaded_from_cache = false;
+                std::string cache_file;
+                const std::string& cdir = win32_.platform().cache_dir;
+                if (!cdir.empty()) {
+                    // Hash VS + PS GLSL + GL driver strings (FNV-1a 64-bit)
+                    uint64_t h = 14695981039346656037ull;
+                    auto mix_str = [&](const char* s, size_t n) {
+                        for (size_t i = 0; i < n; ++i) {
+                            h ^= static_cast<uint8_t>(s[i]);
+                            h *= 1099511628211ull;
+                        }
+                    };
+                    const char* ren = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+                    const char* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+                    if (ren) mix_str(ren, std::strlen(ren));
+                    if (ver) mix_str(ver, std::strlen(ver));
+                    mix_str(ivs->second->glsl.data(), ivs->second->glsl.size());
+                    mix_str(ips->second->glsl.data(), ips->second->glsl.size());
+
+                    char hex[32];
+                    std::snprintf(hex, sizeof(hex), "%016llx.bin", static_cast<unsigned long long>(h));
+                    std::string dir = cdir + "/shaders";
+                    std::error_code ec;
+                    std::filesystem::create_directories(dir, ec);
+                    cache_file = dir + "/" + hex;
+
+                    std::ifstream ifs(cache_file, std::ios::binary);
+                    if (ifs) {
+                        uint32_t magic = 0, fmt = 0, blen = 0;
+                        ifs.read(reinterpret_cast<char*>(&magic), 4);
+                        ifs.read(reinterpret_cast<char*>(&fmt), 4);
+                        ifs.read(reinterpret_cast<char*>(&blen), 4);
+                        if (ifs && magic == 0x4253464Cu && blen > 0 && blen < 4 * 1024 * 1024) {
+                            std::vector<uint8_t> bin(blen);
+                            ifs.read(reinterpret_cast<char*>(bin.data()), blen);
+                            if (ifs) {
+                                glProgramBinary(p, static_cast<GLenum>(fmt), bin.data(), static_cast<GLsizei>(blen));
+                                GLint ok_bin = 0;
+                                glGetProgramiv(p, GL_LINK_STATUS, &ok_bin);
+                                if (ok_bin) loaded_from_cache = true;
+                            }
+                        }
+                    }
+                }
+
+                GLint ok = loaded_from_cache ? GL_TRUE : GL_FALSE;
+                if (!loaded_from_cache) {
+                    glAttachShader(p, ivs->second->gl_shader);
+                    glAttachShader(p, ips->second->gl_shader);
+                    glLinkProgram(p);
+                    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+                    if (ok && !cache_file.empty()) {
+                        GLint blen = 0;
+                        glGetProgramiv(p, GL_PROGRAM_BINARY_LENGTH, &blen);
+                        if (blen > 0 && blen < 4 * 1024 * 1024) {
+                            std::vector<uint8_t> bin(static_cast<size_t>(blen));
+                            GLenum fmt = 0;
+                            GLsizei actual = 0;
+                            glGetProgramBinary(p, blen, &actual, &fmt, bin.data());
+                            if (actual > 0) {
+                                std::ofstream ofs(cache_file, std::ios::binary | std::ios::trunc);
+                                if (ofs) {
+                                    uint32_t magic = 0x4253464Cu; // 'LFSB'
+                                    uint32_t ufmt = static_cast<uint32_t>(fmt);
+                                    uint32_t ulen = static_cast<uint32_t>(actual);
+                                    ofs.write(reinterpret_cast<const char*>(&magic), 4);
+                                    ofs.write(reinterpret_cast<const char*>(&ufmt), 4);
+                                    ofs.write(reinterpret_cast<const char*>(&ulen), 4);
+                                    ofs.write(reinterpret_cast<const char*>(bin.data()), actual);
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!ok) {
                     char log[1024] = {};
                     glGetProgramInfoLog(p, sizeof(log), nullptr, log);
@@ -595,6 +666,7 @@ void D3d9Backend::bind_program_and_uniforms(bool is_rhw) {
                     p = 0;
                 } else {
                     glUseProgram(p);
+                    last_gl_prog_ = p;
                     for (const auto& sp : ips->second->samplers) {
                         GLint loc = glGetUniformLocation(p, sp.first.c_str());
                         if (loc >= 0) glUniform1i(loc, sp.second);
@@ -890,10 +962,34 @@ bool D3d9Backend::init() {
     using M = std::tuple<std::string, uint16_t, std::function<void(ThunkCall&)>>;
     auto noop_ok = [](ThunkCall& c) { c.set_ret(0); };
     auto ref_one = [](ThunkCall& c) { c.set_ret(1); };
+    auto qi_self = [](ThunkCall& c) {
+        if (!c.arg(2)) { c.set_ret(0x80004003u); return; } // E_POINTER
+        c.mem.write<uint32_t>(c.arg(2), c.arg(0));
+        c.set_ret(0);
+    };
+
+    // --- IDirect3DQuery9 (8 methods: QI, AddRef, Release, GetDevice, GetType, GetDataSize, Issue, GetData) ---
+    vt_query_ = build_vtable("IDirect3DQuery9", {
+        M{"QueryInterface", 3, qi_self},
+        M{"AddRef", 1, ref_one},
+        M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }},
+        M{"GetDevice", 2, [this](ThunkCall& c) {
+            if (c.arg(1)) c.mem.write<uint32_t>(c.arg(1), device_obj_va_);
+            c.set_ret(0);
+        }},
+        M{"GetType", 1, [](ThunkCall& c) { c.set_ret(8); }}, // D3DQUERYTYPE_EVENT
+        M{"GetDataSize", 1, [](ThunkCall& c) { c.set_ret(4); }},
+        M{"Issue", 2, noop_ok},
+        M{"GetData", 4, [](ThunkCall& c) {
+            // (this, pData, dwSize, dwGetDataFlags) -> report event signaled immediately
+            if (c.arg(1) && c.arg(2) >= 4) c.mem.write<uint32_t>(c.arg(1), 1);
+            c.set_ret(0); // S_OK
+        }},
+    });
 
     // --- ID3DXBuffer (5) ---
     vt_d3dxbuf_ = build_vtable("ID3DXBuffer", {
-        M{"QueryInterface", 3, noop_ok},
+        M{"QueryInterface", 3, qi_self},
         M{"AddRef", 1, ref_one},
         M{"Release", 1, [this](ThunkCall& c) {
             uint32_t id = get_host_id(c.arg(0));
@@ -916,7 +1012,7 @@ bool D3d9Backend::init() {
 
     // --- IDirect3DVertexDeclaration9 (5) ---
     vt_vdecl_ = build_vtable("IDirect3DVertexDeclaration9", {
-        M{"QueryInterface", 3, noop_ok},
+        M{"QueryInterface", 3, qi_self},
         M{"AddRef", 1, ref_one},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }},
         M{"GetDevice", 2, [this](ThunkCall& c) { c.mem.write<uint32_t>(c.arg(1), device_obj_va_); c.set_ret(0); }},
@@ -925,7 +1021,7 @@ bool D3d9Backend::init() {
 
     // --- IDirect3DVertexShader9 (5) ---
     vt_vs_ = build_vtable("IDirect3DVertexShader9", {
-        M{"QueryInterface", 3, noop_ok},
+        M{"QueryInterface", 3, qi_self},
         M{"AddRef", 1, ref_one},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }},
         M{"GetDevice", 2, [this](ThunkCall& c) { c.mem.write<uint32_t>(c.arg(1), device_obj_va_); c.set_ret(0); }},
@@ -934,7 +1030,7 @@ bool D3d9Backend::init() {
 
     // --- IDirect3DPixelShader9 (5) ---
     vt_ps_ = build_vtable("IDirect3DPixelShader9", {
-        M{"QueryInterface", 3, noop_ok},
+        M{"QueryInterface", 3, qi_self},
         M{"AddRef", 1, ref_one},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }},
         M{"GetDevice", 2, [this](ThunkCall& c) { c.mem.write<uint32_t>(c.arg(1), device_obj_va_); c.set_ret(0); }},
@@ -943,7 +1039,7 @@ bool D3d9Backend::init() {
 
     // --- IDirect3DSurface9 (17) ---
     vt_surface_ = build_vtable("IDirect3DSurface9", {
-        M{"QueryInterface", 3, noop_ok},
+        M{"QueryInterface", 3, qi_self},
         M{"AddRef", 1, ref_one},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }},
         M{"GetDevice", 2, [this](ThunkCall& c) { c.mem.write<uint32_t>(c.arg(1), device_obj_va_); c.set_ret(0); }},
@@ -1007,7 +1103,7 @@ bool D3d9Backend::init() {
 
     // --- IDirect3DTexture9 (22) ---
     vt_texture_ = build_vtable("IDirect3DTexture9", {
-        M{"QueryInterface", 3, noop_ok},
+        M{"QueryInterface", 3, qi_self},
         M{"AddRef", 1, ref_one},
         M{"Release", 1, [this](ThunkCall& c) {
             uint32_t id = get_host_id(c.arg(0));
@@ -1116,7 +1212,7 @@ bool D3d9Backend::init() {
     // --- IDirect3DVertexBuffer9 & IDirect3DIndexBuffer9 (14 each) ---
     auto make_buf_vtable = [&](const char* name, uint32_t rtype) {
         return build_vtable(name, {
-            M{"QueryInterface", 3, noop_ok},
+            M{"QueryInterface", 3, qi_self},
             M{"AddRef", 1, ref_one},
             M{"Release", 1, [this](ThunkCall& c) {
                 uint32_t id = get_host_id(c.arg(0));
@@ -1221,7 +1317,7 @@ bool D3d9Backend::init() {
         dev_methods.emplace_back(name, nargs, std::move(fn));
     };
 
-    add_dev("QueryInterface", 3, noop_ok);                                         // 0
+    add_dev("QueryInterface", 3, qi_self);                                         // 0
     add_dev("AddRef", 1, ref_one);                                                 // 1
     add_dev("Release", 1, [](ThunkCall& c) { c.set_ret(0); });                     // 2
     add_dev("TestCooperativeLevel", 1, noop_ok);                                   // 3
@@ -1758,7 +1854,17 @@ bool D3d9Backend::init() {
     add_dev("DrawRectPatch", 4, noop_ok);                                          // 115
     add_dev("DrawTriPatch", 4, noop_ok);                                           // 116
     add_dev("DeletePatch", 2, noop_ok);                                            // 117
-    add_dev("CreateQuery", 3, [](ThunkCall& c) { c.set_ret(0x8876086Au); });       // 118 D3DERR_NOTAVAILABLE
+    add_dev("CreateQuery", 3, [this](ThunkCall& c) {                               // 118
+        uint32_t qtype = c.arg(1), pp_query = c.arg(2);
+        if (qtype == 8) { // D3DQUERYTYPE_EVENT
+            if (!pp_query) { c.set_ret(0); return; } // capability check
+            uint32_t va = alloc_com_obj(vt_query_, next_id_++);
+            c.mem.write<uint32_t>(pp_query, va);
+            c.set_ret(0);
+            return;
+        }
+        c.set_ret(0x8876086Au); // D3DERR_NOTAVAILABLE
+    });
 
     vt_device_ = build_vtable("IDirect3DDevice9", dev_methods);
 
@@ -1788,7 +1894,7 @@ bool D3d9Backend::init() {
     };
 
     vt_d3d9_ = build_vtable("IDirect3D9", {
-        M{"QueryInterface", 3, noop_ok},
+        M{"QueryInterface", 3, qi_self},
         M{"AddRef", 1, ref_one},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }},
         M{"RegisterSoftwareDevice", 2, noop_ok},

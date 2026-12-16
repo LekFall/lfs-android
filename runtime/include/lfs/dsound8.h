@@ -19,6 +19,7 @@ class Win32State;
 
 struct DsBufferObj {
     uint32_t id = 0;
+    uint32_t refcount = 1;
     uint32_t guest_va = 0;
     uint32_t guest_pcm_va = 0;
     uint32_t pcm_bytes = 0;

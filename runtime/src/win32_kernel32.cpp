@@ -407,7 +407,18 @@ void Win32State::register_kernel32() {
         c.set_ret(c.mem.heap_size(c.arg(2)));
     });
     K("VirtualAlloc", 4, [](ThunkCall& c) {
-        c.set_ret(c.mem.virtual_alloc(c.arg(0), c.arg(1)));
+        uint32_t addr = c.arg(0), size = c.arg(1), alloc_type = c.arg(2);
+        constexpr uint32_t MEM_COMMIT  = 0x1000;
+        constexpr uint32_t MEM_RESERVE = 0x2000;
+        if (addr != 0 && (alloc_type & MEM_COMMIT) && !(alloc_type & MEM_RESERVE)) {
+            uint32_t page = addr & ~0xFFFu;
+            uint32_t check_sz = size ? size : 4096;
+            if (c.mem.to_host(page, check_sz)) {
+                c.set_ret(page);
+                return;
+            }
+        }
+        c.set_ret(c.mem.virtual_alloc(addr, size));
     });
     K("VirtualFree", 3, [](ThunkCall& c) {
         uint32_t free_type = c.arg(2);

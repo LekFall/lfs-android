@@ -9,6 +9,11 @@ work/tmp/
 work/frames/
 work/third_party/
 work/release/
+work/diag_*/
+work/prof_*
+work/libprof*.so
+work/*.log
+lfs_android_diag_*.zip
 
 # Android / Gradle local & intermediate artifacts
 android/local.properties

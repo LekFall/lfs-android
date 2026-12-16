@@ -175,35 +175,56 @@ uint32_t GuestMemory::heap_alloc(uint32_t size, bool zero_init, uint32_t align) 
     if (align < 16) align = 16;
     uint32_t actual_size = align_up(size, 16);
 
-    // O(log N) best-fit lookup for standard 16-byte alignment (or exact match)
-    if (align == 16) {
-        auto it = free_by_size_.lower_bound(actual_size);
-        if (it != free_by_size_.end()) {
-            uint32_t bsize = it->first;
-            uint32_t baddr = it->second;
+    // O(log N) best-fit lookup supporting both 16-byte and page-aligned (4096) allocations
+    auto it = free_by_size_.lower_bound(actual_size);
+    while (it != free_by_size_.end()) {
+        uint32_t bsize = it->first;
+        uint32_t baddr = it->second;
+        uint32_t aligned_addr = align_up(baddr, align);
+        uint32_t prefix = aligned_addr - baddr;
+        if (prefix <= bsize && bsize - prefix >= actual_size) {
             free_by_size_.erase(it);
             free_by_addr_.erase(baddr);
 
-            uint32_t rem = bsize - actual_size;
+            if (prefix >= 32) {
+                free_by_addr_[baddr] = prefix;
+                free_by_size_.emplace(prefix, baddr);
+            } else if (prefix > 0) {
+                // Keep tiny unaligned gap attached to the allocation base? No, must return aligned_addr.
+                // Put tiny gap back in free list so coalescing recovers it later.
+                free_by_addr_[baddr] = prefix;
+                free_by_size_.emplace(prefix, baddr);
+            }
+
+            uint32_t rem = (bsize - prefix) - actual_size;
             if (rem >= 32) {
-                uint32_t raddr = baddr + actual_size;
+                uint32_t raddr = aligned_addr + actual_size;
                 free_by_addr_[raddr] = rem;
                 free_by_size_.emplace(rem, raddr);
             } else {
-                actual_size = bsize;
+                actual_size = bsize - prefix;
             }
-            live_allocs_[baddr] = actual_size;
+            live_allocs_[aligned_addr] = actual_size;
             if (zero_init) {
-                if (void* p = to_host(baddr, actual_size)) std::memset(p, 0, actual_size);
+                if (void* p = to_host(aligned_addr, actual_size)) std::memset(p, 0, actual_size);
             }
-            return baddr;
+            return aligned_addr;
         }
+        // Only scan a few candidates for page-aligned allocations to stay O(log N)
+        if (align == 16) break;
+        ++it;
     }
 
     uint32_t addr = align_up(heap_bump_, align);
     if (addr + actual_size > HEAP_BASE + HEAP_SIZE || addr < heap_bump_) {
-        std::fprintf(stderr, "[GuestMemory] OOM allocating %u bytes!\n", size);
+        std::fprintf(stderr, "[GuestMemory] OOM allocating %u bytes (bump=0x%08x, live=%zu, free_blocks=%zu)!\n",
+                     size, heap_bump_, live_allocs_.size(), free_by_addr_.size());
         return 0;
+    }
+    if (addr > heap_bump_) {
+        uint32_t gap = addr - heap_bump_;
+        free_by_addr_[heap_bump_] = gap;
+        free_by_size_.emplace(gap, heap_bump_);
     }
     heap_bump_ = addr + actual_size;
     live_allocs_[addr] = actual_size;
@@ -260,6 +281,12 @@ bool GuestMemory::heap_free(uint32_t addr) {
             sz += prev_it->second;
             free_by_addr_.erase(prev_it);
         }
+    }
+
+    // Reclaim heap_bump_ if this coalesced block sits right at the top of the heap
+    if (addr + sz == heap_bump_) {
+        heap_bump_ = addr;
+        return true;
     }
 
     free_by_addr_[addr] = sz;

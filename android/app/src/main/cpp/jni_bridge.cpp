@@ -257,7 +257,7 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         if (log_fp) {
             std::setvbuf(stderr, nullptr, _IOLBF, 0);
         }
-        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.2) ===\n");
+        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.3) ===\n");
         std::fprintf(stderr, "GameDir: %s\nRequested Resolution: %ux%u\n",
                      game_dir.c_str(), raw->render_w, raw->render_h);
         LOGI("Starting LFS runtime thread (dir=%s, %ux%u, log=%s)",
@@ -286,7 +286,8 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                 eglSwapBuffers(raw->egl_dpy, raw->egl_surf);
             }
         };
-        plat.on_frame_presented = [raw, &fps_t0, &fps_frames](uint32_t total_frames) {
+        auto run_t0 = std::chrono::steady_clock::now();
+        plat.on_frame_presented = [raw, &fps_t0, &fps_frames, run_t0](uint32_t total_frames) {
             raw->frames.store(total_frames, std::memory_order_relaxed);
             ++fps_frames;
             auto now = std::chrono::steady_clock::now();
@@ -296,6 +297,14 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                                std::memory_order_relaxed);
                 fps_frames = 0;
                 fps_t0 = now;
+            }
+            if (total_frames == 1 || (total_frames % 200 == 0)) {
+                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - run_t0).count();
+                uint64_t sd = raw->runtime ? raw->runtime->shader_draws() : 0;
+                std::fprintf(stderr, "[RUNTIME] Frame %u | elapsed=%lldms | fps=%.1f | shader_draws=%llu\n",
+                             total_frames, static_cast<long long>(elapsed),
+                             raw->fps.load(std::memory_order_relaxed),
+                             static_cast<unsigned long long>(sd));
             }
         };
         plat.init_audio = [raw](uint32_t rate, uint32_t /*ch*/) {

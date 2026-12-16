@@ -38,7 +38,7 @@ public:
     static constexpr uint32_t COM_SIZE   = 0x01000000; // 16 MB (COM objects, vtables, D3D lock buffers)
 
     static constexpr uint32_t HEAP_BASE  = 0x10000000;
-    static constexpr uint32_t HEAP_SIZE  = 0x20000000; // 512 MB (demand-paged)
+    static constexpr uint32_t HEAP_SIZE  = 0x40000000; // 1024 MB (demand-paged, MAP_NORESERVE)
 
     GuestMemory();
     ~GuestMemory();

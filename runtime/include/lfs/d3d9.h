@@ -177,6 +177,7 @@ private:
     uint32_t vt_vs_ = 0;
     uint32_t vt_ps_ = 0;
     uint32_t vt_d3dxbuf_ = 0;
+    uint32_t vt_query_ = 0;
 
     uint32_t d3d9_obj_va_ = 0;
     uint32_t device_obj_va_ = 0;

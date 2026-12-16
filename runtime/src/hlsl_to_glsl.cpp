@@ -153,6 +153,18 @@ std::string preprocess(const std::string& src,
         std::string expanded = line;
         for (const auto& kv : defs) {
             if (kv.second.empty()) continue;
+            // GLSL ES 3.00 disallows implicit int-to-float conversion in arithmetic/pow().
+            // If LFS passes an integer numeric macro like HIGHLIGHT_EXP="24" or HIGHLIGHT_MUL="2",
+            // promote it to a float literal ("24.0", "2.0") so float * MACRO compiles cleanly.
+            std::string rep = kv.second;
+            {
+                size_t k = (!rep.empty() && (rep[0] == '+' || rep[0] == '-')) ? 1 : 0;
+                bool all_digits = (k < rep.size());
+                for (; k < rep.size(); ++k) {
+                    if (!std::isdigit(static_cast<unsigned char>(rep[k]))) { all_digits = false; break; }
+                }
+                if (all_digits) rep += ".0";
+            }
             // Replace whole-word occurrences
             std::string& s = expanded;
             size_t pos = 0;
@@ -161,8 +173,8 @@ std::string preprocess(const std::string& src,
                 size_t end = pos + kv.first.size();
                 bool right_ok = (end == s.size()) || !(std::isalnum(static_cast<unsigned char>(s[end])) || s[end] == '_');
                 if (left_ok && right_ok) {
-                    s.replace(pos, kv.first.size(), kv.second);
-                    pos += kv.second.size();
+                    s.replace(pos, kv.first.size(), rep);
+                    pos += rep.size();
                 } else {
                     pos = end;
                 }

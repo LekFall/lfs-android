@@ -84,9 +84,15 @@ bool DirectInput8Backend::init() {
     auto ok = [](ThunkCall& c) { c.set_ret(0); };
     auto ref1 = [](ThunkCall& c) { c.set_ret(1); };
 
+    auto qi_self = [](ThunkCall& c) {
+        if (!c.arg(2)) { c.set_ret(0x80004003u); return; }
+        c.mem.write<uint32_t>(c.arg(2), c.arg(0));
+        c.set_ret(0);
+    };
+
     // --- IDirectInputDevice8A (32 methods) ---
     vt_dev_ = build_vtable("IDirectInputDevice8A", {
-        M{"QueryInterface", 3, ok, false},
+        M{"QueryInterface", 3, qi_self, false},
         M{"AddRef", 1, ref1, false},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }, false},
         M{"GetCapabilities", 2, [this](ThunkCall& c) { // 3: DIDEVCAPS (44 bytes)
@@ -245,7 +251,7 @@ bool DirectInput8Backend::init() {
 
     // --- IDirectInput8A (11 methods) ---
     vt_di8_ = build_vtable("IDirectInput8A", {
-        M{"QueryInterface", 3, ok, false},
+        M{"QueryInterface", 3, qi_self, false},
         M{"AddRef", 1, ref1, false},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }, false},
         M{"CreateDevice", 4, [this](ThunkCall& c) { // 3: (this, rguid, lplpDev, pUnkOuter)

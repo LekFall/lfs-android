@@ -115,15 +115,33 @@ bool DirectSound8Backend::init() {
         return it != buffers_.end() ? it->second.get() : nullptr;
     };
 
-    // --- IDirectSoundBuffer (21 methods) ---
+    // --- IDirectSoundBuffer / IDirectSoundBuffer8 (24 methods) ---
     vt_buf_ = build_vtable("IDirectSoundBuffer", {
-        M{"QueryInterface", 3, ok, false},
-        M{"AddRef", 1, ref1, false},
+        M{"QueryInterface", 3, [this, get_buf](ThunkCall& c) {
+            std::lock_guard<std::mutex> lock(mtx_);
+            uint32_t self_va = c.arg(0);
+            uint32_t ppv = c.arg(2);
+            if (!ppv) { c.set_ret(0x80004003u); return; } // E_POINTER
+            if (DsBufferObj* b = get_buf(self_va)) ++b->refcount;
+            c.mem.write<uint32_t>(ppv, self_va);
+            c.set_ret(0);
+        }, false},
+        M{"AddRef", 1, [this, get_buf](ThunkCall& c) {
+            std::lock_guard<std::mutex> lock(mtx_);
+            uint32_t rc = 1;
+            if (DsBufferObj* b = get_buf(c.arg(0))) rc = ++b->refcount;
+            c.set_ret(rc);
+        }, false},
         M{"Release", 1, [this](ThunkCall& c) {
             std::lock_guard<std::mutex> lock(mtx_);
             uint32_t id = mem_.read<uint32_t>(c.arg(0) + 4);
             auto it = buffers_.find(id);
             if (it != buffers_.end()) {
+                if (it->second->refcount > 1) {
+                    --it->second->refcount;
+                    c.set_ret(it->second->refcount);
+                    return;
+                }
                 if (it->second->guest_pcm_va) mem_.heap_free(it->second->guest_pcm_va);
                 buffers_.erase(it);
             }
@@ -266,11 +284,19 @@ bool DirectSound8Backend::init() {
         }, false},
         M{"Unlock", 5, ok, false},
         M{"Restore", 1, ok, false},
+        // IDirectSoundBuffer8 extensions (slots 21..23)
+        M{"SetFX", 4, ok, false},
+        M{"AcquireResources", 4, ok, false},
+        M{"GetObjectInPath", 5, [](ThunkCall& c) { c.set_ret(0x88780032u); }, false}, // DSERR_OBJECTNOTFOUND
     });
 
     // --- IDirectSound8 (12 methods) ---
     vt_ds8_ = build_vtable("IDirectSound8", {
-        M{"QueryInterface", 3, ok, false},
+        M{"QueryInterface", 3, [](ThunkCall& c) {
+            if (!c.arg(2)) { c.set_ret(0x80004003u); return; }
+            c.mem.write<uint32_t>(c.arg(2), c.arg(0));
+            c.set_ret(0);
+        }, false},
         M{"AddRef", 1, ref1, false},
         M{"Release", 1, [](ThunkCall& c) { c.set_ret(0); }, false},
         M{"CreateSoundBuffer", 4, [this](ThunkCall& c) { // 3: (this, lpcDSBufferDesc, lplpDSBuffer, pUnkOuter)

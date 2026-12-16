@@ -122,5 +122,20 @@ int main() {
     std::printf("[PASS] Test 3: Loaded real LFS.exe (entry=0x%08x, %zu imports)\n",
                 pe.entry_point_va, pe.imports.size());
 
+    // Test 4: GuestMemory 4KB page-aligned reuse & top heap_bump reclamation (prevents OOM during track rebuild)
+    uint32_t v1 = mem.virtual_alloc(0, 64 * 1024);
+    CHECK(v1 != 0 && (v1 & 0xFFFu) == 0);
+    CHECK(mem.virtual_free(v1));
+    uint32_t v2 = mem.virtual_alloc(0, 64 * 1024);
+    CHECK(v2 == v1); // Must reclaim/reuse freed 4KB-aligned block instead of leaking bump pointer
+    CHECK(mem.virtual_free(v2));
+    // Stress 256 x 4MB virtual_alloc/free cycles (1 GB total) inside 1 GB arena without OOM
+    for (int i = 0; i < 256; ++i) {
+        uint32_t blk = mem.virtual_alloc(0, 4 * 1024 * 1024);
+        CHECK(blk != 0 && (blk & 0xFFFu) == 0);
+        CHECK(mem.virtual_free(blk));
+    }
+    std::printf("[PASS] Test 4: GuestMemory 4KB VirtualAlloc reuse & 1GB churn passed without OOM\n");
+
     return 0;
 }

@@ -8,8 +8,10 @@ GRADLE_BIN="${GRADLE_BIN:-/home/debian/gradle-8.5/bin/gradle}"
 UNICORN_SRC="$ROOT_DIR/work/third_party/unicorn"
 UNICORN_BUILD="$ROOT_DIR/work/build/unicorn-arm64"
 
-if [ ! -f "$UNICORN_BUILD/libunicorn-static.a" ]; then
-    echo "=== Cross-compiling Unicorn 2 (x86 guest -> ARM64 TCG JIT) for Android arm64-v8a ==="
+python3 "$ROOT_DIR/scripts/patch_unicorn.py"
+
+if [ ! -f "$UNICORN_BUILD/build.ninja" ]; then
+    echo "=== Configuring Unicorn 2 (x86 guest -> ARM64 TCG JIT) for Android arm64-v8a ==="
     cmake -S "$UNICORN_SRC" -B "$UNICORN_BUILD" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI=arm64-v8a \
@@ -18,8 +20,9 @@ if [ ! -f "$UNICORN_BUILD/libunicorn-static.a" ]; then
         -DUNICORN_ARCH=x86 \
         -DUNICORN_BUILD_TESTS=OFF \
         -DBUILD_SHARED_LIBS=OFF
-    ninja -C "$UNICORN_BUILD" -j1 unicorn
 fi
+echo "=== Building/updating patched Unicorn 2 ARM64 static libraries ==="
+ninja -C "$UNICORN_BUILD" -j1 unicorn
 
 ls -lh "$UNICORN_BUILD"/*.a
 

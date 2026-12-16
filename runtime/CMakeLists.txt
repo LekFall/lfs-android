@@ -31,9 +31,22 @@ if(ANDROID)
     target_link_libraries(lfs_core PUBLIC log android EGL GLESv3 aaudio)
 else()
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(UNICORN REQUIRED unicorn)
     pkg_check_modules(EGL REQUIRED egl)
     pkg_check_modules(GLES REQUIRED glesv2)
+
+    set(LOCAL_UNICORN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../work/build/unicorn-linux")
+    set(LOCAL_UNICORN_INC "${CMAKE_CURRENT_SOURCE_DIR}/../work/third_party/unicorn/include")
+    if(EXISTS "${LOCAL_UNICORN_DIR}/libunicorn-static.a")
+        message(STATUS "Using patched local Unicorn static libraries from: ${LOCAL_UNICORN_DIR}")
+        set(UNICORN_INCLUDE_DIRS "${LOCAL_UNICORN_INC}")
+        set(UNICORN_LIBRARIES
+            "${LOCAL_UNICORN_DIR}/libunicorn-static.a"
+            "${LOCAL_UNICORN_DIR}/libx86_64-softmmu.a"
+            "${LOCAL_UNICORN_DIR}/libunicorn-common.a"
+        )
+    else()
+        pkg_check_modules(UNICORN REQUIRED unicorn)
+    endif()
 
     target_include_directories(lfs_core PUBLIC ${UNICORN_INCLUDE_DIRS} ${EGL_INCLUDE_DIRS} ${GLES_INCLUDE_DIRS})
     target_link_libraries(lfs_core PUBLIC ${UNICORN_LIBRARIES} ${EGL_LIBRARIES} ${GLES_LIBRARIES} pthread dl m)
