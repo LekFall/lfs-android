@@ -1,0 +1,7 @@
+.venv/
+work/downloads/
+work/game/
+work/LFS_run/
+work/wineprefix/
+work/build/
+work/tmp/
