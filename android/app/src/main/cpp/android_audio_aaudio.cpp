@@ -1,0 +1,76 @@
+#include "android_audio_aaudio.h"
+
+#include <android/log.h>
+#include <cstring>
+
+#define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, "LFS-AAudio", __VA_ARGS__)
+#define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LFS-AAudio", __VA_ARGS__)
+
+namespace lfs_android {
+
+aaudio_data_callback_result_t AAudioEngine::on_audio_ready(
+    AAudioStream* /*stream*/, void* user_data, void* audio_data, int32_t num_frames) {
+    auto* self = static_cast<AAudioEngine*>(user_data);
+    auto* out = static_cast<int16_t*>(audio_data);
+    if (!self || !self->running_.load(std::memory_order_relaxed) || !self->cb_) {
+        std::memset(out, 0, static_cast<size_t>(num_frames) * 2 * sizeof(int16_t));
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+    self->cb_(out, static_cast<size_t>(num_frames));
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+bool AAudioEngine::start(uint32_t sample_rate, MixCallback cb) {
+    stop();
+    cb_ = std::move(cb);
+
+    AAudioStreamBuilder* builder = nullptr;
+    if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
+        ALOGE("Failed to create AAudioStreamBuilder");
+        return false;
+    }
+
+    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+    AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(sample_rate));
+    AAudioStreamBuilder_setChannelCount(builder, 2);
+    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setDataCallback(builder, &AAudioEngine::on_audio_ready, this);
+
+    aaudio_result_t res = AAudioStreamBuilder_openStream(builder, &stream_);
+    AAudioStreamBuilder_delete(builder);
+    if (res != AAUDIO_OK || !stream_) {
+        ALOGE("AAudioStreamBuilder_openStream failed: %d", res);
+        stream_ = nullptr;
+        return false;
+    }
+
+    // Set burst buffer to 2x framesPerBurst for glitch-free low-latency Helio G99 audio
+    int32_t burst = AAudioStream_getFramesPerBurst(stream_);
+    if (burst > 0) {
+        AAudioStream_setBufferSizeInFrames(stream_, burst * 2);
+    }
+
+    running_.store(true, std::memory_order_relaxed);
+    res = AAudioStream_requestStart(stream_);
+    if (res != AAUDIO_OK) {
+        ALOGE("AAudioStream_requestStart failed: %d", res);
+        stop();
+        return false;
+    }
+
+    ALOGI("AAudio started: %d Hz, 2ch, burst=%d", AAudioStream_getSampleRate(stream_), burst);
+    return true;
+}
+
+void AAudioEngine::stop() {
+    running_.store(false, std::memory_order_relaxed);
+    if (stream_) {
+        AAudioStream_requestStop(stream_);
+        AAudioStream_close(stream_);
+        stream_ = nullptr;
+    }
+}
+
+} // namespace lfs_android

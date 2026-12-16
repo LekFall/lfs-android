@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.LfsAndroid" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#0F1115</item>
+        <item name="android:colorBackground">#0F1115</item>
+        <item name="android:statusBarColor">#0F1115</item>
+        <item name="android:navigationBarColor">#0F1115</item>
+    </style>
+</resources>

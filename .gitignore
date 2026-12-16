@@ -1,3 +1,4 @@
+# Local toolchains, downloads, game data, and build artifacts
 .venv/
 work/downloads/
 work/game/
@@ -5,3 +6,40 @@ work/LFS_run/
 work/wineprefix/
 work/build/
 work/tmp/
+work/frames/
+work/third_party/
+work/release/
+
+# Android / Gradle local & intermediate artifacts
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+*.apk
+*.aab
+
+# Proprietary LFS binaries & assets (never commit!)
+*.exe
+*.dll
+*.dds
+*.lgh
+*.wld
+*.lok
+*.vis
+*.smx
+*.pth
+*.veh
+*.ogg
+*.spr
+*.mpr
+
+# Signing keys, credentials, secrets
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+.env
+*.secret
+*token*

@@ -458,7 +458,10 @@ uint32_t D3d9Backend::upload_rgba_texture(uint32_t w, uint32_t h, const uint8_t*
     D3dTextureObj* tex = get_texture(va);
     if (!tex) return 0;
     if (gl_ready_ && tex->gl_tex && rgba) {
+        glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex->gl_tex);
+        last_gl_tex_[0] = tex->gl_tex;
+        sampler_dirty_[0] = true;
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(w), static_cast<GLsizei>(h),
                      0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 #ifdef __ANDROID__
@@ -480,12 +483,18 @@ void D3d9Backend::upload_texture_level(D3dTextureObj& tex, uint32_t level) {
     if (!src) return;
     std::vector<uint8_t> rgba;
     convert_d3d_pixels_to_rgba(tex.format, lv.w, lv.h, src, lv.pitch, rgba);
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex.gl_tex);
+    last_gl_tex_[0] = tex.gl_tex;
+    sampler_dirty_[0] = true;
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(lv.w), static_cast<GLsizei>(lv.h),
                     GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 }
 
 void D3d9Backend::apply_render_states() {
+    if (!rs_dirty_) return;
+    rs_dirty_ = false;
+
     // Depth test & write
     if (render_states_[7]) {
         glEnable(GL_DEPTH_TEST);
@@ -534,20 +543,27 @@ void D3d9Backend::apply_render_states() {
 }
 
 void D3d9Backend::apply_samplers() {
-    for (int s = 0; s < 8; ++s) {
-        glActiveTexture(GL_TEXTURE0 + s);
+    for (int s = 0; s < 4; ++s) { // LFS uses at most s0..s3 (4 samplers)
         GLuint tex = white_tex_;
         if (bound_textures_[s]) {
             auto it = textures_.find(bound_textures_[s]);
             if (it != textures_.end() && it->second->gl_tex) tex = it->second->gl_tex;
         }
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, map_address_mode(sampler_states_[s][1]));
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, map_address_mode(sampler_states_[s][2]));
-        GLint mag = (sampler_states_[s][5] == 1) ? GL_NEAREST : GL_LINEAR;
-        GLint min = (sampler_states_[s][6] == 1) ? GL_NEAREST : GL_LINEAR;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+        if (tex == last_gl_tex_[s] && !sampler_dirty_[s]) continue;
+        glActiveTexture(GL_TEXTURE0 + s);
+        if (tex != last_gl_tex_[s]) {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            last_gl_tex_[s] = tex;
+        }
+        if (sampler_dirty_[s]) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, map_address_mode(sampler_states_[s][1]));
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, map_address_mode(sampler_states_[s][2]));
+            GLint mag = (sampler_states_[s][5] == 1) ? GL_NEAREST : GL_LINEAR;
+            GLint min = (sampler_states_[s][6] == 1) ? GL_NEAREST : GL_LINEAR;
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+            sampler_dirty_[s] = false;
+        }
     }
 }
 
@@ -607,9 +623,19 @@ void D3d9Backend::bind_program_and_uniforms(bool is_rhw) {
                              cur_vs_id_, cur_ps_id_, frames_presented_);
             }
             const auto& lp = it->second;
-            glUseProgram(lp.prog);
-            if (lp.loc_vc >= 0) glUniform4fv(lp.loc_vc, 128, vs_consts_);
-            if (lp.loc_pc >= 0) glUniform4fv(lp.loc_pc, 32, ps_consts_);
+            bool prog_changed = (last_gl_prog_ != lp.prog);
+            if (prog_changed) {
+                glUseProgram(lp.prog);
+                last_gl_prog_ = lp.prog;
+            }
+            if ((prog_changed || vs_consts_dirty_) && lp.loc_vc >= 0) {
+                glUniform4fv(lp.loc_vc, 128, vs_consts_);
+                vs_consts_dirty_ = false;
+            }
+            if ((prog_changed || ps_consts_dirty_) && lp.loc_pc >= 0) {
+                glUniform4fv(lp.loc_pc, 32, ps_consts_);
+                ps_consts_dirty_ = false;
+            }
             if (lp.loc_yflip >= 0) glUniform1f(lp.loc_yflip, yflip);
             if (lp.loc_alpha_test >= 0) glUniform1f(lp.loc_alpha_test, alpha_en);
             if (lp.loc_alpha_ref >= 0) glUniform1f(lp.loc_alpha_ref, alpha_ref);
@@ -626,7 +652,10 @@ void D3d9Backend::bind_program_and_uniforms(bool is_rhw) {
     }
 
     // Fixed-function pipeline fallback (2D menus, HUD, XYZRHW quads, FFP 3D)
-    glUseProgram(ffp_prog_);
+    if (last_gl_prog_ != ffp_prog_) {
+        glUseProgram(ffp_prog_);
+        last_gl_prog_ = ffp_prog_;
+    }
     glUniform1i(glGetUniformLocation(ffp_prog_, "u_is_rhw"), is_rhw ? 1 : 0);
     glUniform2f(glGetUniformLocation(ffp_prog_, "u_viewport_size"),
                 static_cast<float>(vp_w_), static_cast<float>(vp_h_));
@@ -1324,6 +1353,7 @@ bool D3d9Backend::init() {
         uint32_t idx = c.arg(1);
         D3dSurfaceObj* s = get_surface(c.arg(2));
         if (idx == 0 && gl_ready_) {
+            rs_dirty_ = true;
             if (!s || s->is_backbuffer) {
                 cur_rt_surf_id_ = 0;
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1373,6 +1403,7 @@ bool D3d9Backend::init() {
         if (flags & 4) { mask |= GL_STENCIL_BUFFER_BIT; glClearStencil(static_cast<GLint>(stencil)); }
         glDisable(GL_SCISSOR_TEST);
         if (mask) glClear(mask);
+        rs_dirty_ = true;
         c.set_ret(0);
     });
     add_dev("SetTransform", 3, [this](ThunkCall& c) {                              // 44
@@ -1437,7 +1468,10 @@ bool D3d9Backend::init() {
     add_dev("GetClipPlane", 3, noop_ok);                                           // 56
     add_dev("SetRenderState", 3, [this](ThunkCall& c) {                            // 57
         uint32_t rs = c.arg(1), val = c.arg(2);
-        if (rs < 256) render_states_[rs] = val;
+        if (rs < 256 && render_states_[rs] != val) {
+            render_states_[rs] = val;
+            rs_dirty_ = true;
+        }
         c.set_ret(0);
     });
     add_dev("GetRenderState", 3, [this](ThunkCall& c) {                            // 58
@@ -1481,7 +1515,10 @@ bool D3d9Backend::init() {
     });
     add_dev("SetSamplerState", 4, [this](ThunkCall& c) {                           // 69
         uint32_t st = c.arg(1), ty = c.arg(2), val = c.arg(3);
-        if (st < 8 && ty < 16) sampler_states_[st][ty] = val;
+        if (st < 8 && ty < 16 && sampler_states_[st][ty] != val) {
+            sampler_states_[st][ty] = val;
+            sampler_dirty_[st] = true;
+        }
         c.set_ret(0);
     });
     add_dev("ValidateDevice", 2, [](ThunkCall& c) {                                // 70
@@ -1614,7 +1651,10 @@ bool D3d9Backend::init() {
         uint32_t start = c.arg(1), count = c.arg(3);
         if (start < 256 && count > 0) {
             uint32_t n = std::min<uint32_t>(count, 256 - start);
-            if (const void* p = c.arg_ptr(2, n * 16)) std::memcpy(&vs_consts_[start * 4], p, n * 16);
+            if (const void* p = c.arg_ptr(2, n * 16)) {
+                std::memcpy(&vs_consts_[start * 4], p, n * 16);
+                vs_consts_dirty_ = true;
+            }
         }
         c.set_ret(0);
     });
@@ -1655,7 +1695,10 @@ bool D3d9Backend::init() {
         uint32_t start = c.arg(1), count = c.arg(3);
         if (start < 64 && count > 0) {
             uint32_t n = std::min<uint32_t>(count, 64 - start);
-            if (const void* p = c.arg_ptr(2, n * 16)) std::memcpy(&ps_consts_[start * 4], p, n * 16);
+            if (const void* p = c.arg_ptr(2, n * 16)) {
+                std::memcpy(&ps_consts_[start * 4], p, n * 16);
+                ps_consts_dirty_ = true;
+            }
         }
         c.set_ret(0);
     });

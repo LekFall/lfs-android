@@ -231,6 +231,14 @@ private:
     uint32_t sampler_states_[8][16] = {};
     uint32_t tss_states_[8][32] = {};
 
+    // Mali-G57 state-change dirty tracking (avoids redundant GLES driver validation)
+    bool rs_dirty_ = true;
+    bool sampler_dirty_[8] = {true, true, true, true, true, true, true, true};
+    GLuint last_gl_tex_[8] = {};
+    GLuint last_gl_prog_ = 0;
+    bool vs_consts_dirty_ = true;
+    bool ps_consts_dirty_ = true;
+
     int32_t vp_x_ = 0, vp_y_ = 0, vp_w_ = 960, vp_h_ = 540;
     float vp_minz_ = 0.0f, vp_maxz_ = 1.0f;
 };

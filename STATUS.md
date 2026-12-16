@@ -1,30 +1,30 @@
 # STATUS.md
 
-Updated: 2026-12-16 23:00 UTC
+Updated: 2026-12-16 23:59 +07
 
 ## Done
-- Environment mapped: 1 vCPU, 1.9 GiB RAM, 33 GB free, Debian 12, outbound network works.
-- LFS 0.7G (522 MB NSIS) downloaded and extracted to `work/game/` (4005 files, 1.49 GiB).
-- `LFS.exe` statically analyzed: PE32 i386, fixed base 0x400000, no relocs, no TLS, no SafeSEH,
-  no SSE/MMX in the swept region, ~15.8% x87 float instructions.
-- Import table fully dumped (`work/imports.txt`). No static D3D import: D3D9/9Ex, D3DX9_43 and
-  D3DCompiler_43 are loaded dynamically. 13 HLSL shaders ship as text in `data/shaders/`.
-- Wine 8.0 (amd64 + i386) installed; Xvfb + Mesa installed.
-- **LFS.exe runs under Wine 8.0 + Xvfb (software GL)**: menu renders (white text + LFS orange on
-  black, 960x540), `deb.log` shows startup through `preinit d3d`. The D3D9Ex creation fails
-  ("Not available") and it falls back. This is a real runtime baseline [verified].
-- RESEARCH.md initial findings written; git repo initialized.
+- **Core Native C++20 Runtime (`runtime/`)** built and verified on Linux x86_64:
+  - `GuestMemory`: 32-bit virtual arena with `O(log N)` coalescing best-fit heap allocator and strict W^X PE mapping (`R|X` code, `R|W` data/heap).
+  - `UnicornCpuContext`: x86-32 CPU backend with GDT/`FS:` TEB, x87 FPU, ranged zero-overhead API thunks, and re-entrant `call_stdcall()` callbacks (`test_core`: 3/3 passed).
+  - `pe_loader`: loads unmodified `LFS.exe` (0.7G) at `0x00400000` with **220/220 static imports resolved (0 stubbed)**.
+  - Win32 shims (`KERNEL32`, `USER32`, `GDI32` with `stb_truetype` glyph rasterization, `WINMM`, `WS2_32` POSIX sockets, `ADVAPI32`, `IMM32`, `RPCRT4`, `SHELL32`).
+  - **HLSL SM2/SM3 → GLSL ES 3.00 compiler** (`hlsl_to_glsl.cpp`): **35/35 real LFS shader entry points & macro combinations** compile cleanly on real Mesa OpenGL ES 3.2 (`test_shaders`).
+  - **Native D3D9 → OpenGL ES 3.2 backend** (`d3d9_gles3.cpp` + `d3dx9.cpp`): COM vtables verified against MinGW `d3d9.h`, DDS (DXT1/DXT3/DXT5 + uncompressed) + `stb_image` texture loader, Mali-G57 dirty-state caching.
+  - **DirectInput8** (`dinput8.cpp`): `LFS Android Touch Wheel` detected by `LFS.exe` with **5 analog axes** (`Added 5 axes` verified in `deb.log`).
+  - **DirectSound8** (`dsound8.cpp`): 44.1 kHz stereo PCM software mixer with frequency pitch shifting.
+- **Real `LFS.exe` Linux Headless Verification**:
+  - Boots unmodified `LFS.exe` through D3D9 init (`max texture size 4096`, `can do shadows`, `can do multi tex`), font loading, human/helmet/controllers (`Added 5 axes`), Blackwood `Reading objects` → `Light schemes` → `Loading textures` → `Rebuilding` (`state 16/16`, `47,305` objects), rendering crisp TrueType UI text on Mesa OpenGL ES 3.2.
+- **Android ARM64 App & Signed Pre-Release APK (`v0.1.0-alpha.1`)**:
+  - Cross-compiled Unicorn 2 (`x86` guest → `arm64-v8a` TCG JIT) with Android NDK r26d.
+  - Built `liblfs_runtime.so` (`arm64-v8a`) with EGL/GLES 3.2, low-latency AAudio (`android_audio_aaudio.cpp`), and persistent native runtime logging (`lfs_runtime.log`).
+  - Built Kotlin app (`MainActivity`, `GameActivity`, `TouchControlsView`, `SettingsStore`) with SAF LFS folder importer, 4 steering modes, progressive analog pedals, Menu Touch / Drive Mode toggle, gamepad passthrough, and 1-tap **Export Logs (.zip)** diagnostics exporter.
+  - Verified APK signature (`apksigner verify` v2 OK) and confirmed zero proprietary LFS files inside APK.
 
-## In progress
-- Research workflow `wf_89546f31-f70` (6 parallel research agents on translation/GPU/Android
-  stacks). Journal shows 2 agents started; results not yet returned. Context can be resumed.
-
-## Not yet done
-- No Android SDK/NDK installed yet; no APK.
-- No ARM64 translation layer chosen or built.
-- No FPS measurement on target hardware (impossible on this x86 VPS).
-- Runtime test under Wine stops at D3D init headless; needs a real GL context / display to go
-  beyond the menu. Wine 8.0 on this box uses the old WoW64; ARM64 path is untested here.
-
-## Next steps
-See HANDOFF.md section 6.
+## Known Bottlenecks & Next Engineering Priorities
+1. **CPU Translation Performance (CRITICAL for Helio G99)**:
+   - Under Unicorn 2 (QEMU SoftMMU + softfloat x87), Blackwood's `state 16 sub 2` (`47,305` track objects rebuild) runs at ~100 objects/sec (~6.5 min on 1-vCPU Xeon).
+   - **Next major task**: Build a **Direct Flat-Memory x86-32 + Hardware-FP64 x87 → AArch64 JIT Dynarec** (`cpu_arm64_jit.cpp`) behind our `CpuContext` interface (with Unicorn fallback for rare opcodes) to achieve 30x–50x faster execution on Helio G99 Cortex-A76!
+2. **Full 3D Scene & Driving Verification**:
+   - Complete Blackwood track rebuild to visually verify all 3D shaders (`World2`, `Car3`, `ShadowToWorld`, `CarToShadow`), 3D car rendering, physics loop, and driving controls end-to-end.
+3. **On-Device Helio G99 Validation**:
+   - Real Mali-G57 MC2 GLES 3.2 rendering, FPS, AAudio playback, and touch control ergonomics remain unverified until tested on target Android hardware (diagnostics export is ready to collect real device logs!).
