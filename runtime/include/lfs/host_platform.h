@@ -1,0 +1,61 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace lfs {
+
+// Platform callbacks supplied by Linux headless/SDL runner or Android JNI/SurfaceView
+struct HostPlatform {
+    uint32_t screen_width = 960;
+    uint32_t screen_height = 540;
+    std::string game_dir;       // Path containing LFS.exe and data/
+    std::string font_path;      // Path to TTF font for GDI32 rasterization
+    std::string cache_dir;      // Writable cache directory (shader cache, etc.)
+
+    // Graphics surface lifecycle (EGL / GLES 3.2)
+    std::function<bool(uint32_t w, uint32_t h)> init_gl;
+    std::function<void()> swap_buffers;
+    std::function<void(uint32_t frame_num)> on_frame_presented;
+
+    // Audio output (PCM 16-bit stereo 44100 Hz)
+    std::function<bool(uint32_t sample_rate, uint32_t channels)> init_audio;
+    std::function<void(const int16_t* samples, size_t frame_count)> push_audio;
+
+    // Optional URL open / toast / logging
+    std::function<void(const std::string& url)> open_url;
+    std::function<void(int level, const std::string& msg)> log;
+};
+
+// Racing input state updated asynchronously by Android touch UI / gyro / gamepad / Linux test harness
+struct InputState {
+    // Analog axes normalized:
+    // steer:    -1.0 (full left) .. +1.0 (full right)
+    // throttle:  0.0 .. 1.0
+    // brake:     0.0 .. 1.0
+    // clutch:    0.0 .. 1.0
+    // handbrake: 0.0 .. 1.0
+    float steer = 0.0f;
+    float throttle = 0.0f;
+    float brake = 0.0f;
+    float clutch = 0.0f;
+    float handbrake = 0.0f;
+
+    // Digital racing buttons bitmask:
+    // bit 0: shift up, bit 1: shift down, bit 2: handbrake, bit 3: clutch,
+    // bit 4: camera, bit 5: look back, bit 6: horn, bit 7: reset car,
+    // bit 8: pause/esc, bit 9: lights, bit 10: pit limiter, bit 11: ignition
+    uint32_t buttons = 0;
+
+    // Virtual mouse / menu touch state (in guest client coordinates)
+    int32_t mouse_x = 0;
+    int32_t mouse_y = 0;
+    bool mouse_left = false;
+    bool mouse_right = false;
+
+    // Key state bitmap (Win32 VK_ codes 0..255)
+    uint8_t vk_down[256] = {};
+};
+
+} // namespace lfs

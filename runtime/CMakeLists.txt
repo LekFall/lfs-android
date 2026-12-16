@@ -9,6 +9,10 @@ add_library(lfs_core STATIC
     src/thunks.cpp
     src/cpu_unicorn.cpp
     src/pe_loader.cpp
+    src/win32_kernel32.cpp
+    src/win32_user32.cpp
+    src/win32_gdi32.cpp
+    src/win32_misc.cpp
 )
 
 target_include_directories(lfs_core PUBLIC
@@ -30,4 +34,7 @@ else()
 
     add_executable(test_core tests/test_core.cpp)
     target_link_libraries(test_core PRIVATE lfs_core)
+
+    add_executable(test_boot tests/test_boot.cpp)
+    target_link_libraries(test_boot PRIVATE lfs_core)
 endif()

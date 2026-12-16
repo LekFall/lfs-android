@@ -1,0 +1,454 @@
+#include "lfs/win32.h"
+#include "lfs/cpu.h"
+#include "lfs/memory.h"
+#include "lfs/pe_loader.h"
+#include "lfs/thunks.h"
+
+#include <cstdio>
+#include <cstring>
+
+namespace lfs {
+
+namespace {
+
+constexpr uint32_t WM_CREATE        = 0x0001;
+constexpr uint32_t WM_DESTROY       = 0x0002;
+constexpr uint32_t WM_SIZE          = 0x0005;
+constexpr uint32_t WM_ACTIVATE      = 0x0006;
+constexpr uint32_t WM_SETFOCUS      = 0x0007;
+constexpr uint32_t WM_PAINT         = 0x000F;
+constexpr uint32_t WM_CLOSE         = 0x0010;
+constexpr uint32_t WM_QUIT          = 0x0012;
+constexpr uint32_t WM_ACTIVATEAPP   = 0x001C;
+constexpr uint32_t WM_SETCURSOR     = 0x0020;
+constexpr uint32_t WM_KEYDOWN       = 0x0100;
+constexpr uint32_t WM_KEYUP         = 0x0101;
+constexpr uint32_t WM_CHAR          = 0x0102;
+constexpr uint32_t WM_MOUSEMOVE     = 0x0200;
+constexpr uint32_t WM_LBUTTONDOWN   = 0x0201;
+constexpr uint32_t WM_LBUTTONUP     = 0x0202;
+constexpr uint32_t WM_RBUTTONDOWN   = 0x0204;
+constexpr uint32_t WM_RBUTTONUP     = 0x0205;
+
+std::string w2a(const std::u16string& w) {
+    std::string out;
+    out.reserve(w.size());
+    for (char16_t c : w) out.push_back(c < 128 ? static_cast<char>(c) : '?');
+    return out;
+}
+
+} // namespace
+
+void Win32State::post_message(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    Win32Msg m;
+    m.hwnd = hwnd ? hwnd : main_hwnd_;
+    m.message = msg;
+    m.wparam = wparam;
+    m.lparam = lparam;
+    m.time = get_tick_ms();
+    {
+        std::lock_guard<std::mutex> il(input_mtx_);
+        m.pt_x = input_.mouse_x;
+        m.pt_y = input_.mouse_y;
+    }
+    msg_queue_.push_back(m);
+}
+
+void Win32State::post_key_event(uint8_t vk, bool down, uint32_t char_code) {
+    {
+        std::lock_guard<std::mutex> il(input_mtx_);
+        input_.vk_down[vk] = down ? 1 : 0;
+    }
+    post_message(main_hwnd_, down ? WM_KEYDOWN : WM_KEYUP, vk, down ? 1 : 0xC0000001u);
+    if (down && char_code) {
+        post_message(main_hwnd_, WM_CHAR, char_code, 1);
+    }
+}
+
+void Win32State::post_mouse_move(int32_t x, int32_t y) {
+    uint32_t wparam = 0;
+    {
+        std::lock_guard<std::mutex> il(input_mtx_);
+        input_.mouse_x = x;
+        input_.mouse_y = y;
+        if (input_.mouse_left) wparam |= 0x0001;
+        if (input_.mouse_right) wparam |= 0x0002;
+    }
+    uint32_t lparam = (static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF);
+    post_message(main_hwnd_, WM_MOUSEMOVE, wparam, lparam);
+}
+
+void Win32State::post_mouse_button(int button, bool down, int32_t x, int32_t y) {
+    uint32_t wparam = 0;
+    {
+        std::lock_guard<std::mutex> il(input_mtx_);
+        input_.mouse_x = x;
+        input_.mouse_y = y;
+        if (button == 0) {
+            input_.mouse_left = down;
+            input_.vk_down[0x01] = down ? 1 : 0; // VK_LBUTTON
+        } else {
+            input_.mouse_right = down;
+            input_.vk_down[0x02] = down ? 1 : 0; // VK_RBUTTON
+        }
+        if (input_.mouse_left) wparam |= 0x0001;
+        if (input_.mouse_right) wparam |= 0x0002;
+    }
+    uint32_t lparam = (static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF);
+    uint32_t msg = (button == 0) ? (down ? WM_LBUTTONDOWN : WM_LBUTTONUP)
+                                 : (down ? WM_RBUTTONDOWN : WM_RBUTTONUP);
+    post_message(main_hwnd_, msg, wparam, lparam);
+}
+
+void Win32State::post_quit() {
+    post_message(main_hwnd_, WM_CLOSE, 0, 0);
+    post_message(main_hwnd_, WM_QUIT, 0, 0);
+}
+
+void Win32State::update_input_state(const InputState& st) {
+    std::lock_guard<std::mutex> il(input_mtx_);
+    input_.steer = st.steer;
+    input_.throttle = st.throttle;
+    input_.brake = st.brake;
+    input_.clutch = st.clutch;
+    input_.handbrake = st.handbrake;
+    input_.buttons = st.buttons;
+}
+
+InputState Win32State::get_input_state() const {
+    std::lock_guard<std::mutex> il(input_mtx_);
+    return input_;
+}
+
+void Win32State::register_user32() {
+    auto U = [&](const char* fn, uint16_t nargs, ThunkHandler h, bool cb = false) {
+        thunks_.register_thunk(make_import_key("USER32.DLL", fn), nargs, std::move(h), cb);
+    };
+
+    // WNDCLASSW (40 bytes): style(0), lpfnWndProc(4), cbClsExtra(8), cbWndExtra(12),
+    // hInstance(16), hIcon(20), hCursor(24), hbrBackground(28), lpszMenuName(32), lpszClassName(36)
+    U("RegisterClassW", 1, [this](ThunkCall& c) {
+        uint32_t wc = c.arg(0);
+        uint32_t wndproc = c.mem.read<uint32_t>(wc + 4);
+        uint32_t cls_va = c.mem.read<uint32_t>(wc + 36);
+        std::string cls = cls_va ? w2a(c.mem.read_wstr(cls_va)) : "LFSWindow";
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            window_classes_[cls] = wndproc;
+        }
+        std::fprintf(stderr, "[USER32] RegisterClassW('%s', wndproc=0x%08x)\n", cls.c_str(), wndproc);
+        c.set_ret(0xC001);
+    });
+
+    U("CreateWindowExW", 12, [this](ThunkCall& c) {
+        uint32_t ex_style = c.arg(0);
+        std::string cls = c.arg(1) ? w2a(c.arg_wstr(1)) : "LFSWindow";
+        std::string title = c.arg(2) ? w2a(c.arg_wstr(2)) : "Live for Speed";
+        uint32_t style = c.arg(3);
+        int32_t w = static_cast<int32_t>(c.arg(6));
+        int32_t h = static_cast<int32_t>(c.arg(7));
+        if (w <= 0 || w > 4096) w = static_cast<int32_t>(platform_.screen_width);
+        if (h <= 0 || h > 4096) h = static_cast<int32_t>(platform_.screen_height);
+
+        uint32_t hwnd = 0;
+        uint32_t wndproc = 0;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            hwnd = next_hwnd_;
+            next_hwnd_ += 4;
+            auto it = window_classes_.find(cls);
+            if (it != window_classes_.end()) wndproc = it->second;
+            Win32Window win;
+            win.hwnd = hwnd;
+            win.class_name = cls;
+            win.title = title;
+            win.wndproc = wndproc;
+            win.style = style;
+            win.ex_style = ex_style;
+            win.width = static_cast<int32_t>(platform_.screen_width);
+            win.height = static_cast<int32_t>(platform_.screen_height);
+            windows_[hwnd] = win;
+            if (main_hwnd_ == 0) main_hwnd_ = hwnd;
+        }
+        std::fprintf(stderr, "[USER32] CreateWindowExW('%s', '%s', %dx%d) -> hwnd=0x%08x (wndproc=0x%08x)\n",
+                     cls.c_str(), title.c_str(), w, h, hwnd, wndproc);
+
+        if (wndproc) {
+            c.cpu.call_stdcall(wndproc, {hwnd, WM_CREATE, 0, 0});
+            uint32_t sz_lp = (platform_.screen_height << 16) | (platform_.screen_width & 0xFFFF);
+            c.cpu.call_stdcall(wndproc, {hwnd, WM_SIZE, 0, sz_lp});
+            c.cpu.call_stdcall(wndproc, {hwnd, WM_ACTIVATEAPP, 1, 0});
+            c.cpu.call_stdcall(wndproc, {hwnd, WM_ACTIVATE, 1, 0});
+            c.cpu.call_stdcall(wndproc, {hwnd, WM_SETFOCUS, 0, 0});
+        }
+        c.set_ret(hwnd);
+    }, /*may_callback=*/true);
+
+    U("DefWindowProcW", 4, [](ThunkCall& c) {
+        uint32_t msg = c.arg(1);
+        if (msg == WM_CLOSE) {
+            c.set_ret(0);
+            return;
+        }
+        c.set_ret(0);
+    });
+
+    U("ShowWindow", 2, [this](ThunkCall& c) {
+        uint32_t hwnd = c.arg(0);
+        uint32_t wndproc = 0;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            auto it = windows_.find(hwnd);
+            if (it != windows_.end()) {
+                it->second.visible = (c.arg(1) != 0);
+                wndproc = it->second.wndproc;
+            }
+        }
+        if (wndproc && c.arg(1) != 0) {
+            c.cpu.call_stdcall(wndproc, {hwnd, WM_ACTIVATEAPP, 1, 0});
+            c.cpu.call_stdcall(wndproc, {hwnd, WM_ACTIVATE, 1, 0});
+        }
+        c.set_ret(1);
+    }, /*may_callback=*/true);
+
+    U("SetWindowPos", 7, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        auto it = windows_.find(c.arg(0));
+        if (it != windows_.end()) {
+            uint32_t flags = c.arg(6);
+            if (!(flags & 0x0001)) { // !SWP_NOSIZE
+                int32_t w = static_cast<int32_t>(c.arg(4));
+                int32_t h = static_cast<int32_t>(c.arg(5));
+                if (w > 0 && h > 0) {
+                    it->second.width = w;
+                    it->second.height = h;
+                }
+            }
+        }
+        c.set_ret(1);
+    });
+    U("SetWindowLongA", 3, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        auto it = windows_.find(c.arg(0));
+        if (it == windows_.end()) { c.set_ret(0); return; }
+        int32_t idx = static_cast<int32_t>(c.arg(1));
+        uint32_t prev = 0;
+        if (idx == -16) { prev = it->second.style; it->second.style = c.arg(2); }
+        else if (idx == -20) { prev = it->second.ex_style; it->second.ex_style = c.arg(2); }
+        else if (idx == -4) { prev = it->second.wndproc; it->second.wndproc = c.arg(2); }
+        else if (idx == -21) { prev = it->second.userdata; it->second.userdata = c.arg(2); }
+        c.set_ret(prev);
+    });
+    U("GetWindowLongA", 2, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        auto it = windows_.find(c.arg(0));
+        if (it == windows_.end()) { c.set_ret(0); return; }
+        int32_t idx = static_cast<int32_t>(c.arg(1));
+        if (idx == -16) c.set_ret(it->second.style);
+        else if (idx == -20) c.set_ret(it->second.ex_style);
+        else if (idx == -4) c.set_ret(it->second.wndproc);
+        else if (idx == -21) c.set_ret(it->second.userdata);
+        else c.set_ret(0);
+    });
+    U("GetClientRect", 2, [this](ThunkCall& c) {
+        uint32_t rect_va = c.arg(1);
+        int32_t w = static_cast<int32_t>(platform_.screen_width);
+        int32_t h = static_cast<int32_t>(platform_.screen_height);
+        c.mem.write<int32_t>(rect_va + 0, 0);
+        c.mem.write<int32_t>(rect_va + 4, 0);
+        c.mem.write<int32_t>(rect_va + 8, w);
+        c.mem.write<int32_t>(rect_va + 12, h);
+        c.set_ret(1);
+    });
+    U("AdjustWindowRectEx", 4, [](ThunkCall& c) { c.set_ret(1); });
+    U("SetForegroundWindow", 1, [](ThunkCall& c) { c.set_ret(1); });
+    U("GetForegroundWindow", 0, [this](ThunkCall& c) { c.set_ret(main_hwnd_); });
+    U("IsIconic", 1, [](ThunkCall& c) { c.set_ret(0); });
+    U("FindWindowW", 2, [](ThunkCall& c) { c.set_ret(0); }); // Never find another LFS instance
+    U("EnumWindows", 2, [](ThunkCall& c) { c.set_ret(1); });
+    U("GetClassNameW", 3, [](ThunkCall& c) { c.set_ret(0); });
+
+    // Message loop
+    U("PeekMessageA", 5, [this](ThunkCall& c) {
+        uint32_t msg_va = c.arg(0);
+        uint32_t remove_flags = c.arg(4);
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (msg_queue_.empty()) {
+            c.set_ret(0);
+            return;
+        }
+        Win32Msg m = msg_queue_.front();
+        if (remove_flags & 1) msg_queue_.pop_front();
+        c.mem.write<uint32_t>(msg_va + 0, m.hwnd);
+        c.mem.write<uint32_t>(msg_va + 4, m.message);
+        c.mem.write<uint32_t>(msg_va + 8, m.wparam);
+        c.mem.write<uint32_t>(msg_va + 12, m.lparam);
+        c.mem.write<uint32_t>(msg_va + 16, m.time);
+        c.mem.write<int32_t>(msg_va + 20, m.pt_x);
+        c.mem.write<int32_t>(msg_va + 24, m.pt_y);
+        c.set_ret(1);
+    });
+    U("TranslateMessage", 1, [](ThunkCall& c) { c.set_ret(1); });
+    U("DispatchMessageA", 1, [this](ThunkCall& c) {
+        uint32_t msg_va = c.arg(0);
+        uint32_t hwnd = c.mem.read<uint32_t>(msg_va + 0);
+        uint32_t message = c.mem.read<uint32_t>(msg_va + 4);
+        uint32_t wparam = c.mem.read<uint32_t>(msg_va + 8);
+        uint32_t lparam = c.mem.read<uint32_t>(msg_va + 12);
+        uint32_t wndproc = 0;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            auto it = windows_.find(hwnd ? hwnd : main_hwnd_);
+            if (it != windows_.end()) wndproc = it->second.wndproc;
+        }
+        if (wndproc) {
+            uint32_t res = c.cpu.call_stdcall(wndproc, {hwnd ? hwnd : main_hwnd_, message, wparam, lparam});
+            c.set_ret(res);
+        } else {
+            c.set_ret(0);
+        }
+    }, /*may_callback=*/true);
+
+    U("SendMessageA", 4, [this](ThunkCall& c) {
+        uint32_t hwnd = c.arg(0), msg = c.arg(1), wp = c.arg(2), lp = c.arg(3);
+        uint32_t wndproc = 0;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            auto it = windows_.find(hwnd);
+            if (it != windows_.end()) wndproc = it->second.wndproc;
+        }
+        if (wndproc) c.set_ret(c.cpu.call_stdcall(wndproc, {hwnd, msg, wp, lp}));
+        else c.set_ret(0);
+    }, /*may_callback=*/true);
+
+    U("PostMessageA", 4, [this](ThunkCall& c) {
+        post_message(c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+        c.set_ret(1);
+    });
+
+    // Painting / DC
+    U("GetDC", 1, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        uint32_t id = next_gdi_++;
+        GdiObject obj;
+        obj.kind = GdiObjKind::DC;
+        obj.dc = std::make_shared<GdiDC>();
+        gdi_objects_[id] = std::move(obj);
+        c.set_ret(id);
+    });
+    U("ReleaseDC", 2, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        gdi_objects_.erase(c.arg(1));
+        c.set_ret(1);
+    });
+    U("BeginPaint", 2, [](ThunkCall& c) {
+        if (void* p = c.mem.to_host(c.arg(1), 64)) std::memset(p, 0, 64);
+        c.set_ret(0x00200001);
+    });
+    U("EndPaint", 2, [](ThunkCall& c) { c.set_ret(1); });
+    U("FillRect", 3, [](ThunkCall& c) { c.set_ret(1); });
+    U("ValidateRgn", 2, [](ThunkCall& c) { c.set_ret(1); });
+    U("DrawTextW", 5, [](ThunkCall& c) { c.set_ret(16); });
+    U("MessageBoxA", 4, [](ThunkCall& c) {
+        std::fprintf(stderr, "[USER32] MessageBoxA(caption='%s', text='%s')\n",
+                     c.arg_cstr(2).c_str(), c.arg_cstr(1).c_str());
+        c.set_ret(1); // IDOK
+    });
+
+    // System metrics & icons
+    U("LoadIconA", 2, [](ThunkCall& c) { c.set_ret(0x00010001); });
+    U("LoadCursorA", 2, [](ThunkCall& c) { c.set_ret(0x00010002); });
+    U("GetSystemMetrics", 1, [this](ThunkCall& c) {
+        int32_t idx = static_cast<int32_t>(c.arg(0));
+        switch (idx) {
+            case 0: c.set_ret(platform_.screen_width); break;  // SM_CXSCREEN
+            case 1: c.set_ret(platform_.screen_height); break; // SM_CYSCREEN
+            case 78: c.set_ret(platform_.screen_width); break; // SM_CXVIRTUALSCREEN
+            case 79: c.set_ret(platform_.screen_height); break;// SM_CYVIRTUALSCREEN
+            case 80: c.set_ret(1); break;                      // SM_CMONITORS
+            default: c.set_ret(0); break;
+        }
+    });
+    U("SystemParametersInfoA", 4, [](ThunkCall& c) { c.set_ret(1); });
+
+    // Input, keyboard, mouse, cursor
+    U("GetKeyState", 1, [this](ThunkCall& c) {
+        uint32_t vk = c.arg(0) & 0xFF;
+        std::lock_guard<std::mutex> il(input_mtx_);
+        c.set_ret(input_.vk_down[vk] ? 0x8000u : 0u);
+    });
+    U("GetAsyncKeyState", 1, [this](ThunkCall& c) {
+        uint32_t vk = c.arg(0) & 0xFF;
+        std::lock_guard<std::mutex> il(input_mtx_);
+        c.set_ret(input_.vk_down[vk] ? 0x8000u : 0u);
+    });
+    U("ToUnicode", 6, [](ThunkCall& c) {
+        uint32_t vk = c.arg(0), dst_va = c.arg(3), dst_len = c.arg(4);
+        if (vk >= 0x20 && vk <= 0x7E && dst_va && dst_len >= 1) {
+            c.mem.write<uint16_t>(dst_va, static_cast<uint16_t>(vk));
+            c.set_ret(1);
+        } else {
+            c.set_ret(0);
+        }
+    });
+    U("SendInput", 3, [](ThunkCall& c) { c.set_ret(c.arg(0)); });
+    U("GetKeyboardLayout", 1, [](ThunkCall& c) { c.set_ret(0x04090409); });
+    U("GetKeyboardLayoutNameA", 1, [](ThunkCall& c) {
+        c.mem.write_cstr(c.arg(0), "00000409", 9);
+        c.set_ret(1);
+    });
+    U("ShowCursor", 1, [this](ThunkCall& c) {
+        cursor_show_count_ += (c.arg(0) ? 1 : -1);
+        c.set_ret(static_cast<uint32_t>(cursor_show_count_));
+    });
+    U("SetCursorPos", 2, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> il(input_mtx_);
+        input_.mouse_x = static_cast<int32_t>(c.arg(0));
+        input_.mouse_y = static_cast<int32_t>(c.arg(1));
+        c.set_ret(1);
+    });
+    U("ClipCursor", 1, [](ThunkCall& c) { c.set_ret(1); });
+    U("ClientToScreen", 2, [](ThunkCall& c) { c.set_ret(1); });
+    U("ScreenToClient", 2, [](ThunkCall& c) { c.set_ret(1); });
+    U("SetCapture", 1, [this](ThunkCall& c) { c.set_ret(main_hwnd_); });
+    U("ReleaseCapture", 0, [](ThunkCall& c) { c.set_ret(1); });
+    U("TrackMouseEvent", 1, [](ThunkCall& c) { c.set_ret(1); });
+
+    // Clipboard
+    U("OpenClipboard", 1, [](ThunkCall& c) { c.set_ret(1); });
+    U("CloseClipboard", 0, [](ThunkCall& c) { c.set_ret(1); });
+    U("EmptyClipboard", 0, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        clipboard_text_.clear();
+        c.set_ret(1);
+    });
+    U("GetClipboardData", 1, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (clipboard_text_.empty()) { c.set_ret(0); return; }
+        uint32_t buf = c.mem.heap_alloc(static_cast<uint32_t>(clipboard_text_.size() + 1));
+        c.mem.write_cstr(buf, clipboard_text_, clipboard_text_.size() + 1);
+        c.set_ret(buf);
+    });
+    U("SetClipboardData", 2, [this](ThunkCall& c) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        clipboard_text_ = c.arg_cstr(1);
+        c.set_ret(c.arg(1));
+    });
+    U("MonitorFromWindow", 2, [](ThunkCall& c) { c.set_ret(0x00010010); });
+    U("GetMonitorInfoA", 2, [this](ThunkCall& c) {
+        uint32_t va = c.arg(1);
+        if (va && c.mem.to_host(va, 40)) {
+            int32_t w = static_cast<int32_t>(platform_.screen_width);
+            int32_t h = static_cast<int32_t>(platform_.screen_height);
+            c.mem.write<int32_t>(va + 4, 0);  c.mem.write<int32_t>(va + 8, 0);
+            c.mem.write<int32_t>(va + 12, w); c.mem.write<int32_t>(va + 16, h);
+            c.mem.write<int32_t>(va + 20, 0); c.mem.write<int32_t>(va + 24, 0);
+            c.mem.write<int32_t>(va + 28, w); c.mem.write<int32_t>(va + 32, h);
+            c.mem.write<uint32_t>(va + 36, 1); // MONITORINFOF_PRIMARY
+        }
+        c.set_ret(1);
+    });
+}
+
+} // namespace lfs
