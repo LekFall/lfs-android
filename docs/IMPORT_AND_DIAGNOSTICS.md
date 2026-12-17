@@ -9,6 +9,8 @@ LFS Android does **not** include any copyrighted Live for Speed game files. You 
 2. Tap **DOWNLOAD LFS** on the main launcher screen.
 3. The app downloads the official free Windows installer (`LFS_S3_7G_setup.exe`, ~520 MB / `547,029,815` bytes) over HTTPS directly from `https://www.lfs.net/file_lfs.php?name=LFS_S3_7G_setup.exe`.
    - Supports HTTP `Range` / `If-Range` resumable downloads, pause, resume, cancel, automatic retry on network drops, and background progress notifications.
+   - Verifies exact file size (`547,029,815` bytes) and SHA-256 (`95f5af14cc79d0a0b1452d5cd257755f912b73dc06417434954ea06889848662`) before extraction; corrupted or tampered files are rejected and deleted.
+   - Maintainers can disable the built-in downloader at build time (`-Plfs.enableAutoInstaller=false`) while keeping manual folder import fully functional.
 4. Once downloaded, the native ARM64 NSIS/LZMA extractor unpacks the files into a staging directory, verifies integrity, atomically activates `Android/data/com.lfsandroid/files/LFS/` (preserving any previous installation as a timestamped backup folder), and deletes the temporary `.exe` installer.
 
 ### B. Manual Folder Import
@@ -64,13 +66,14 @@ When **Keep game paused in background** is enabled (default):
 2. Tap **Export Logs (.zip)** and save the archive (e.g. to `Download/lfs_android_diag_YYYYMMDD_HHMMSS.zip`).
 
 The archive contains:
+- `PRIVACY_NOTE.txt`: Summary of automatic redaction applied during export.
 - `device_info.txt`: Build version/code, device model, SoC, GPU renderer & tier, RAM, CPU, selected profile, and LFS folder status.
-- `lfs_runtime.log` & `lfs_runtime_prev.log`: Native C++ runtime telemetry (`[EGL]`, `[D3D9-GL]`, `[TELEM]`, `[NET]`, `[LIFECYCLE]`, `[WATCHDOG]`) — never logs passwords, unlock codes, or packet payloads.
-- `deb.log` & `cfg.txt`: Live for Speed's own log and graphics configuration.
-- `crash_java_*.txt` / `crash_native_*.txt`: Persistent uncaught Java exception and native signal backtraces (if any occurred).
-- `logcat_lfs.txt`: App-scoped `logcat` tail.
+- `lfs_runtime.log` & `lfs_runtime_prev.log`: Sanitized native C++ runtime telemetry (`[EGL]`, `[D3D9-GL]`, `[TELEM]`, `[NET]`, `[LIFECYCLE]`, `[WATCHDOG]`) — passwords, unlock codes, emails, and non-loopback IPs are redacted automatically.
+- `deb.log` & `cfg.txt`: Sanitized Live for Speed log and graphics configuration (`Ply Name`, `Game Pass`, `Game Admin`, `Find User`, `Server Name`, `Game Name`, and non-loopback IPs are replaced with `<REDACTED>`).
+- `crash_java_*.txt` / `crash_native_*.txt`: Sanitized uncaught Java exception and native signal backtraces (if any occurred).
+- `logcat_lfs.txt`: Sanitized app-scoped `logcat` tail.
 
-> **Privacy:** Diagnostic archives may contain unfiltered `cfg.txt`, `deb.log`, device details, network addresses, and crash traces. Inspect the archive and remove personal information, credentials, or other sensitive material before sharing it publicly. Do not post an unreviewed archive in a public GitHub issue.
+> **Privacy:** Although the exporter automatically redacts known credentials, player names, emails, and non-loopback IPs, diagnostic archives still contain device details, paths, and runtime traces. Inspect the archive and remove any remaining personal information before sharing it publicly. Do not post an unreviewed archive in a public GitHub issue.
 
 Optional ADB log capture:
 ```bash
@@ -97,8 +100,8 @@ See the **Building** section of [README.md](../README.md). Requirements:
 - Run `./scripts/bootstrap_deps.sh` then `./scripts/build_android_apk.sh` (uses `android/gradlew` Gradle Wrapper 8.5).
 
 ### Signing & Upgrades
-- All `alpha` releases (`v0.1.0-alpha.*` and `v1.0.0-alpha`) use `applicationId = com.lfsandroid` and are built with `assembleDebug`, signed with the project's alpha debug keystore (certificate SHA-256: `7742752fff8ee2f577790f6a7cb77f3be0d49090e9e58bdb6b8721c2cbfd9054`).
-- **Why this matters for public distribution:** `assembleDebug` sets `android:debuggable="true"` and uses a debug certificate, which is suitable for alpha testing and seamless in-place updates for existing testers, but is **not** recommended for final production / Play Store distribution.
-- **Production release migration options (for future `1.0.0` stable):**
-  1. **Clean break on stable `1.0.0`:** Switch to a dedicated offline-generated release keystore + `assembleRelease` (`android:debuggable="false"`) and instruct alpha testers to export/back up their `LFS` folder (or move it out of `Android/data/com.lfsandroid/files/LFS` before uninstalling) and re-import after installing the release-signed APK.
-  2. **Parallel package ID:** Keep `com.lfsandroid.alpha` for debug alpha builds and publish release-signed stable builds under `com.lfsandroid` (note: existing testers already use `com.lfsandroid`, so Option 1 with backup/re-import is simpler when graduating from alpha to beta/stable).
+- All `alpha` releases (`v0.1.0-alpha.*` and `v1.0.0-alpha`) use `applicationId = com.lfsandroid` and are signed with the project's machine-generated alpha keystore (certificate SHA-256: `7742752fff8ee2f577790f6a7cb77f3be0d49090e9e58bdb6b8721c2cbfd9054`, never committed to Git).
+- Starting with `versionCode 12`, release builds use Gradle's `assembleRelease` build type (`android:debuggable="false"`) signed with the same certificate so upgrades install cleanly over earlier alpha builds without losing imported LFS files or settings.
+- **Production release migration options (for future public `1.0.0` release):**
+  1. **Dedicated release keystore on clean stable launch:** Generate a separate offline production keystore (with non-default CN/passwords, stored securely offline) and instruct alpha testers to back up `Android/data/com.lfsandroid/files/LFS` before uninstalling the alpha build and re-importing.
+  2. **Parallel package ID:** Keep `com.lfsandroid.alpha` for alpha builds and publish production-signed builds under `com.lfsandroid`.
