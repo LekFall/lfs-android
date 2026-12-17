@@ -1,10 +1,12 @@
 package com.lfsandroid
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Properties
 
 /** Official LFS installer location (user-initiated download only). */
@@ -12,11 +14,33 @@ object InstallerSource {
     const val URL = "https://www.lfs.net/file_lfs.php?name=LFS_S3_7G_setup.exe"
     const val FILE_NAME = "LFS_S3_7G_setup.exe"
 
+    /** Verified exact byte length of the official LFS_S3_7G_setup.exe installer. */
+    const val EXPECTED_SIZE = 547_029_815L
+
+    /** Verified SHA-256 of the official LFS_S3_7G_setup.exe installer (checked prior to extraction). */
+    const val EXPECTED_SHA256 = "95f5af14cc79d0a0b1452d5cd257755f912b73dc06417434954ea06889848662"
+
     /** Sanity lower bound for a complete installer (the real one is ~547 MB). */
     const val MIN_VALID_SIZE = 100L * 1024 * 1024
 
     /** Approximate unpacked size of LFS S3 (1.56 GB) plus slack. */
     const val INSTALLED_SIZE_ESTIMATE = 1_700L * 1024 * 1024
+
+    /** Computes streaming SHA-256 of [file]; returns null if [shouldContinue] aborts or on I/O error. */
+    fun computeSha256(file: File, shouldContinue: () -> Boolean = { true }): String? {
+        if (!file.isFile) return null
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(256 * 1024)
+        FileInputStream(file).use { ins ->
+            while (true) {
+                if (!shouldContinue()) return null
+                val n = ins.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
 }
 
 /**
@@ -108,12 +132,14 @@ class LfsDownloader(
     fun run(onProgress: (Progress) -> Unit): Outcome {
         stopRequest = 0
         dest.parentFile?.mkdirs()
-        if (dest.isFile && dest.length() >= InstallerSource.MIN_VALID_SIZE) {
+        if (dest.isFile && dest.length() == InstallerSource.EXPECTED_SIZE) {
             val total = knownTotal()
             if (total == 0L || total == dest.length()) {
                 onProgress(Progress(dest.length(), dest.length(), 0))
                 return Outcome.COMPLETED
             }
+            dest.delete()
+        } else if (dest.isFile) {
             dest.delete()
         }
 
@@ -170,6 +196,9 @@ class LfsDownloader(
                 else -> throw IOException("HTTP $code")
             }
             if (total <= 0) throw IOException("Server did not report the file size")
+            if (total != InstallerSource.EXPECTED_SIZE) {
+                throw IOException("Unexpected installer size ($total bytes; expected ${InstallerSource.EXPECTED_SIZE})")
+            }
             saveMeta(total, c.getHeaderField("ETag")?.takeIf { !it.startsWith("W/") },
                 c.getHeaderField("Last-Modified"))
 

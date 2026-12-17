@@ -114,6 +114,16 @@ object InstallManager {
 
     /** Start or resume. Must be called from a foreground context (button / notification action). */
     fun start(ctx: Context) {
+        if (!BuildConfig.ENABLE_AUTO_INSTALLER) {
+            publish(
+                InstallState(
+                    InstallStage.ERROR,
+                    error = InstallError.OTHER,
+                    errorDetail = "Automatic installer is disabled in this build; use Import LFS Folder."
+                )
+            )
+            return
+        }
         val i = Intent(ctx, InstallService::class.java).setAction(InstallService.ACTION_START)
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
@@ -251,6 +261,44 @@ object InstallManager {
             }
         }
         downloader = null
+        if (stopped(ctx, InstallStage.VERIFYING)) return
+
+        // ---- verify installer SHA-256 before extraction ----
+        publish(InstallState(InstallStage.VERIFYING, done = installer.length(), total = installer.length()))
+        if (!installer.isFile || installer.length() != InstallerSource.EXPECTED_SIZE) {
+            installer.delete()
+            dl.deletePartial()
+            publish(
+                InstallState(
+                    InstallStage.ERROR,
+                    error = InstallError.VERIFY,
+                    errorDetail = "Installer size mismatch (expected ${InstallerSource.EXPECTED_SIZE} bytes)"
+                )
+            )
+            return
+        }
+        val actualSha256 = try {
+            InstallerSource.computeSha256(installer) { !(pauseRequested || cancelRequested) }
+        } catch (e: IOException) {
+            publish(InstallState(InstallStage.ERROR, error = InstallError.VERIFY, errorDetail = e.message ?: "SHA-256 read failed"))
+            return
+        }
+        if (actualSha256 == null) {
+            stopped(ctx, InstallStage.EXTRACTING)
+            return
+        }
+        if (!actualSha256.equals(InstallerSource.EXPECTED_SHA256, ignoreCase = true)) {
+            installer.delete()
+            dl.deletePartial()
+            publish(
+                InstallState(
+                    InstallStage.ERROR,
+                    error = InstallError.VERIFY,
+                    errorDetail = "Installer SHA-256 mismatch (corrupted or tampered file)"
+                )
+            )
+            return
+        }
         if (stopped(ctx, InstallStage.EXTRACTING)) return
 
         // ---- extract ----

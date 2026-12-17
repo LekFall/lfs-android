@@ -562,6 +562,10 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
         if (importing) return
         val dir = File(settings.gameDir)
         if (!isValidLfsDir(dir)) {
+            if (!BuildConfig.ENABLE_AUTO_INSTALLER) {
+                folderPicker.launch(null)
+                return
+            }
             val st = InstallManager.state
             when {
                 st.active -> {}
@@ -631,8 +635,13 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
             statusBadge.text = "●  LFS FILES REQUIRED"
             statusBadge.setTextColor(Color.parseColor("#FBBF24"))
             statusBadge.background = roundedBg("#2B1F0B", "#F59E0B", 20)
-            statusDetail.text = "Download the official LFS installer or import your Live for Speed 0.7G folder (LFS.exe + data/).\nInstalled files persist across APK updates."
-            driveCta.text = getString(R.string.btn_download_lfs)
+            if (BuildConfig.ENABLE_AUTO_INSTALLER) {
+                statusDetail.text = "Download the official LFS installer or import your Live for Speed 0.7G folder (LFS.exe + data/).\nInstalled files persist across APK updates."
+                driveCta.text = getString(R.string.btn_download_lfs)
+            } else {
+                statusDetail.text = "Import your legally obtained Live for Speed 0.7G folder (LFS.exe + data/).\nInstalled files persist across APK updates."
+                driveCta.text = getString(R.string.btn_import_lfs)
+            }
             driveCta.background = roundedBg("#F59E0B", "#FBBF24", 12)
             driveCta.setTextColor(Color.parseColor("#140D02"))
             closeSessionBtn.visibility = View.GONE
@@ -792,16 +801,29 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
                             }
                         }
 
-                        addText("device_info.txt", buildDeviceInfo())
-                        addFile("lfs_runtime.log", File(cacheDir, "lfs_runtime.log"))
-                        addFile("lfs_runtime_prev.log", File(cacheDir, "lfs_runtime_prev.log"))
-                        addFile("deb.log", File(gameDir, "deb.log"))
-                        addFile("cfg.txt", File(gameDir, "cfg.txt"))
+                        fun addSanitizedTextFile(name: String, file: File, sanitize: (String) -> String) {
+                            if (file.isFile && file.canRead()) {
+                                val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return
+                                addText(name, sanitize(text))
+                            }
+                        }
+
+                        addText(
+                            "PRIVACY_NOTE.txt",
+                            "Automatic redaction was applied to cfg.txt, deb.log, runtime logs, crash reports, and logcat\n" +
+                                "(passwords, player/account names, emails, and non-loopback IPs were replaced with <REDACTED>).\n" +
+                                "Please review this archive before sharing it publicly.\n"
+                        )
+                        addText("device_info.txt", DiagnosticsSanitizer.sanitizeDeviceInfo(buildDeviceInfo()))
+                        addSanitizedTextFile("lfs_runtime.log", File(cacheDir, "lfs_runtime.log"), DiagnosticsSanitizer::sanitizeLogText)
+                        addSanitizedTextFile("lfs_runtime_prev.log", File(cacheDir, "lfs_runtime_prev.log"), DiagnosticsSanitizer::sanitizeLogText)
+                        addSanitizedTextFile("deb.log", File(gameDir, "deb.log"), DiagnosticsSanitizer::sanitizeLogText)
+                        addSanitizedTextFile("cfg.txt", File(gameDir, "cfg.txt"), DiagnosticsSanitizer::sanitizeCfgTxt)
                         addFile("LFS_Android_Touch_Wheel.con", File(gameDir, "data/misc/LFS_Android_Touch_Wheel.con"))
 
                         // Persisted crash diagnostics (Java/Kotlin, native, ANR, abnormal deaths)
                         for (f in CrashDiagnostics.filesForExport()) {
-                            addFile("crash_diagnostics/${f.name}", f)
+                            addSanitizedTextFile("crash_diagnostics/${f.name}", f, DiagnosticsSanitizer::sanitizeLogText)
                         }
 
                         val pid = android.os.Process.myPid()
@@ -811,7 +833,7 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
                         } catch (e: Exception) {
                             "logcat unavailable: ${e.message}"
                         }
-                        addText("logcat_lfs.txt", logcatOut)
+                        addText("logcat_lfs.txt", DiagnosticsSanitizer.sanitizeLogText(logcatOut))
                     }
                 }
                 runOnUiThread {
