@@ -9,8 +9,9 @@ android {
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        val appVersionCode = 11
+        val appVersionCode = 12
         val appVersionName = "1.0.0-alpha"
+        val enableAutoInstaller = (project.findProperty("lfs.enableAutoInstaller") as? String)?.toBoolean() ?: true
 
         applicationId = "com.lfsandroid"
         minSdk = 26
@@ -19,6 +20,7 @@ android {
         versionName = appVersionName
 
         buildConfigField("String", "APP_VERSION", "\"$appVersionName\"")
+        buildConfigField("boolean", "ENABLE_AUTO_INSTALLER", enableAutoInstaller.toString())
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -38,10 +40,29 @@ android {
         }
     }
 
+    val keystorePath = System.getenv("LFS_KEYSTORE_PATH")
+        ?: "${System.getProperty("user.home")}/.android/debug.keystore"
+    val keystoreFile = file(keystorePath)
+
+    signingConfigs {
+        if (keystoreFile.isFile) {
+            create("lfsRelease") {
+                storeFile = keystoreFile
+                storePassword = System.getenv("LFS_KEYSTORE_PASS") ?: "android"
+                keyAlias = System.getenv("LFS_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("LFS_KEY_PASS") ?: "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
+            isDebuggable = false
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (keystoreFile.isFile) {
+                signingConfig = signingConfigs.getByName("lfsRelease")
+            }
         }
         debug {
             isDebuggable = true

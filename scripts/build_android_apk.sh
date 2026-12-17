@@ -87,7 +87,14 @@ ls -lh "$UNICORN_BUILD"/*.a
 echo "=== Building Android ARM64 APK ($GRADLE_CMD) ==="
 export ANDROID_HOME="$ANDROID_SDK"
 export ANDROID_SDK_ROOT="$ANDROID_SDK"
-GRADLE_TASK="${GRADLE_TASK:-assembleDebug}"
+KEYSTORE_CHECK="${LFS_KEYSTORE_PATH:-$HOME/.android/debug.keystore}"
+if [ -z "${GRADLE_TASK:-}" ]; then
+    if [ -f "$KEYSTORE_CHECK" ]; then
+        GRADLE_TASK="assembleRelease"
+    else
+        GRADLE_TASK="assembleDebug"
+    fi
+fi
 cd "$ROOT_DIR/android"
 "$GRADLE_CMD" --no-daemon "$GRADLE_TASK"
 

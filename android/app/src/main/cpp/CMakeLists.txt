@@ -39,7 +39,7 @@ if(NOT DEFINED LFS_ANDROID_VERSION)
     set(LFS_ANDROID_VERSION "1.0.0-alpha")
 endif()
 if(NOT DEFINED LFS_ANDROID_VERSION_CODE)
-    set(LFS_ANDROID_VERSION_CODE 11)
+    set(LFS_ANDROID_VERSION_CODE 12)
 endif()
 
 target_compile_definitions(lfs_runtime PRIVATE
