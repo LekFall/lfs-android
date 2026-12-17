@@ -9,13 +9,16 @@ android {
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
+        val appVersionCode = 11
+        val appVersionName = "1.0.0-alpha"
+
         applicationId = "com.lfsandroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.0.0-alpha"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
-        buildConfigField("String", "APP_VERSION", "\"1.0.0-alpha\"")
+        buildConfigField("String", "APP_VERSION", "\"$appVersionName\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -26,6 +29,8 @@ android {
                 cppFlags += listOf("-std=c++20", "-O3", "-ffast-math", "-fexceptions")
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
+                    "-DLFS_ANDROID_VERSION=$appVersionName",
+                    "-DLFS_ANDROID_VERSION_CODE=$appVersionCode",
                     "-DUNICORN_ARM64_DIR=${rootProject.projectDir.parentFile.absolutePath}/work/build/unicorn-arm64",
                     "-DUNICORN_INCLUDE_DIR=${rootProject.projectDir.parentFile.absolutePath}/work/third_party/unicorn/include"
                 )

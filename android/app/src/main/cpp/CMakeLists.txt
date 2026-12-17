@@ -35,9 +35,16 @@ target_include_directories(lfs_runtime PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
+if(NOT DEFINED LFS_ANDROID_VERSION)
+    set(LFS_ANDROID_VERSION "1.0.0-alpha")
+endif()
+if(NOT DEFINED LFS_ANDROID_VERSION_CODE)
+    set(LFS_ANDROID_VERSION_CODE 11)
+endif()
+
 target_compile_definitions(lfs_runtime PRIVATE
-    LFS_ANDROID_VERSION="1.0.0-alpha"
-    LFS_ANDROID_VERSION_CODE=9
+    LFS_ANDROID_VERSION="${LFS_ANDROID_VERSION}"
+    LFS_ANDROID_VERSION_CODE=${LFS_ANDROID_VERSION_CODE}
 )
 
 target_link_libraries(lfs_runtime PRIVATE

@@ -17,6 +17,10 @@ work/diag_*/
 work/prof_*
 work/libprof*.so
 work/*.log
+work/*.log.*
+work/*.txt
+work/*.png
+work/research/
 lfs_android_diag_*.zip
 
 # Android / Gradle local & intermediate artifacts
