@@ -36,6 +36,7 @@ class GameSessionService : Service() {
         const val ACTION_RESUME = "com.lfsandroid.session.RESUME"
         const val ACTION_CLOSE = "com.lfsandroid.session.CLOSE"
         const val ACTION_STOP_SERVICE = "com.lfsandroid.session.STOP_SERVICE"
+        const val EXTRA_ONLINE = "com.lfsandroid.session.ONLINE"
 
         private val closeListeners = CopyOnWriteArrayList<CloseListener>()
 
@@ -47,13 +48,17 @@ class GameSessionService : Service() {
             closeListeners.remove(l)
         }
 
-        fun notifyActive(ctx: Context) = sendAction(ctx, ACTION_ACTIVE, allowFgsStart = true)
-        fun notifyPaused(ctx: Context) = sendAction(ctx, ACTION_PAUSED, allowFgsStart = false)
+        fun notifyActive(ctx: Context, online: Boolean = false) =
+            sendAction(ctx, ACTION_ACTIVE, allowFgsStart = true, online = online)
+        fun notifyPaused(ctx: Context, online: Boolean = false) =
+            sendAction(ctx, ACTION_PAUSED, allowFgsStart = false, online = online)
         fun requestClose(ctx: Context) = sendAction(ctx, ACTION_CLOSE, allowFgsStart = false)
         fun stopService(ctx: Context) = sendAction(ctx, ACTION_STOP_SERVICE, allowFgsStart = false)
 
-        private fun sendAction(ctx: Context, action: String, allowFgsStart: Boolean) {
-            val intent = Intent(ctx, GameSessionService::class.java).setAction(action)
+        private fun sendAction(ctx: Context, action: String, allowFgsStart: Boolean, online: Boolean = false) {
+            val intent = Intent(ctx, GameSessionService::class.java)
+                .setAction(action)
+                .putExtra(EXTRA_ONLINE, online)
             try {
                 if (allowFgsStart && Build.VERSION.SDK_INT >= 26) {
                     ctx.startForegroundService(intent)
@@ -67,6 +72,7 @@ class GameSessionService : Service() {
     }
 
     @Volatile private var pausedState = false
+    @Volatile private var onlineState = false
     @Volatile private var closing = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -111,12 +117,14 @@ class GameSessionService : Service() {
             }
             ACTION_PAUSED -> {
                 pausedState = true
-                startOrUpdateForeground(paused = true)
+                onlineState = intent.getBooleanExtra(EXTRA_ONLINE, false)
+                startOrUpdateForeground(paused = true, online = onlineState)
                 return START_STICKY
             }
             else -> { // ACTION_ACTIVE or null
                 pausedState = false
-                startOrUpdateForeground(paused = false)
+                onlineState = intent?.getBooleanExtra(EXTRA_ONLINE, false) ?: false
+                startOrUpdateForeground(paused = false, online = onlineState)
                 return START_STICKY
             }
         }
@@ -159,8 +167,8 @@ class GameSessionService : Service() {
         }
     }
 
-    private fun startOrUpdateForeground(paused: Boolean) {
-        val notif = buildNotification(paused)
+    private fun startOrUpdateForeground(paused: Boolean, online: Boolean) {
+        val notif = buildNotification(paused, online)
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -204,9 +212,16 @@ class GameSessionService : Service() {
         return PendingIntent.getActivity(this, 10, i, flags)
     }
 
-    private fun buildNotification(paused: Boolean): Notification {
+    private fun buildNotification(paused: Boolean, online: Boolean): Notification {
         val title = getString(R.string.bg_notif_title)
-        val text = getString(if (paused) R.string.bg_notif_paused else R.string.bg_notif_running)
+        val text = getString(
+            when {
+                paused && online -> R.string.bg_notif_paused_online
+                paused -> R.string.bg_notif_paused
+                online -> R.string.bg_notif_running_online
+                else -> R.string.bg_notif_running
+            }
+        )
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_lfs)
             .setContentTitle(title)

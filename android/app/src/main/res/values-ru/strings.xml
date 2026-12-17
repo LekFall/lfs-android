@@ -46,7 +46,9 @@
     <string name="bg_channel">Фоновая сессия игры</string>
     <string name="bg_notif_title">Live for Speed</string>
     <string name="bg_notif_running">Симуляция активна</string>
+    <string name="bg_notif_running_online">Онлайн-сессия активна</string>
     <string name="bg_notif_paused">На паузе в фоне • Нажмите, чтобы продолжить</string>
+    <string name="bg_notif_paused_online">Онлайн-сессия на паузе • Возможен разрыв с сервером</string>
     <string name="bg_action_resume">Продолжить</string>
     <string name="bg_action_close">Закрыть</string>
     <string name="btn_resume_race">ПРОДОЛЖИТЬ ИГРУ</string>

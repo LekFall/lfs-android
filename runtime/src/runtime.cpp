@@ -234,6 +234,12 @@ bool LfsRuntime::cursor_visible() const {
     return win32_->cursor_visible();
 }
 
+bool LfsRuntime::has_active_remote_connection() const {
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !win32_) return false;
+    return win32_->has_active_remote_connection();
+}
+
 CarTelemetry LfsRuntime::car_telemetry() const {
     std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
     if (!lock.owns_lock() || !win32_) return {};

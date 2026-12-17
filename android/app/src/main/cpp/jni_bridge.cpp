@@ -579,7 +579,16 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                     raw->reattach_egl_surface_locked();
                 }
                 if (raw->egl_dpy != EGL_NO_DISPLAY && raw->egl_surf != EGL_NO_SURFACE) {
-                    eglSwapBuffers(raw->egl_dpy, raw->egl_surf);
+                    if (!eglSwapBuffers(raw->egl_dpy, raw->egl_surf)) {
+                        EGLint err = eglGetError();
+                        if (err == EGL_CONTEXT_LOST) {
+                            LOGE("EGL_CONTEXT_LOST during eglSwapBuffers; stopping session cleanly");
+                            std::fprintf(stderr, "[EGL] EGL_CONTEXT_LOST during eglSwapBuffers -> clean stop\n");
+                            raw->egl_context_lost.store(true, std::memory_order_release);
+                            raw->stop_requested.store(true, std::memory_order_release);
+                            if (raw->runtime) raw->runtime->request_stop();
+                        }
+                    }
                 }
             }
         };
@@ -772,6 +781,13 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                             raw->ctrl_cv.notify_all();
                             return;
                         }
+                        // Transient surface creation failure: stay safely parked until a new surface arrives.
+                        {
+                            std::lock_guard<std::mutex> lk(raw->ctrl_mtx);
+                            raw->suspended = true;
+                        }
+                        raw->surface_alive.store(false, std::memory_order_release);
+                        raw->suspended_atomic.store(true, std::memory_order_release);
                         continue;
                     }
 
@@ -924,7 +940,10 @@ Java_com_lfsandroid_LfsNative_nativeDetachSurface(JNIEnv*, jclass) {
 JNIEXPORT jboolean JNICALL
 Java_com_lfsandroid_LfsNative_nativeAttachSurfaceAndResume(JNIEnv* env, jclass, jobject surface) {
     auto sess = acquire_session();
-    if (!sess || !sess->running.load(std::memory_order_acquire)) return JNI_FALSE;
+    if (!sess || !sess->running.load(std::memory_order_acquire) ||
+        sess->egl_context_lost.load(std::memory_order_acquire)) {
+        return JNI_FALSE;
+    }
     ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
     if (!win) {
         LOGE("nativeAttachSurfaceAndResume: ANativeWindow_fromSurface failed");
@@ -1051,6 +1070,13 @@ Java_com_lfsandroid_LfsNative_nativeIsDrivingMode(JNIEnv*, jclass) {
     auto sess = acquire_session();
     if (!sess || !sess->runtime) return JNI_FALSE;
     return sess->runtime->is_driving_active() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lfsandroid_LfsNative_nativeHasActiveRemoteConnection(JNIEnv*, jclass) {
+    auto sess = acquire_session();
+    if (!sess || !sess->runtime) return JNI_FALSE;
+    return sess->runtime->has_active_remote_connection() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jfloat JNICALL

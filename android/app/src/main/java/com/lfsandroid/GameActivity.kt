@@ -406,7 +406,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
                 LfsNative.nativeResume()
             }
             if (settings.keepInBackground) {
-                GameSessionService.notifyActive(this)
+                GameSessionService.notifyActive(this, online = LfsNative.nativeHasActiveRemoteConnection())
             }
             uiHandler.removeCallbacks(hudUpdater)
             uiHandler.post(hudUpdater)
@@ -417,10 +417,19 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         super.onPause()
         sensorManager?.unregisterListener(this)
         controlsView.resetAllDrivingInputs()
+        LfsNative.nativeUpdateControls(0f, 0f, 0f, 0f, 0f, 0)
         if (!exiting && LfsNative.nativeIsRunning() && settings.keepInBackground && !isFinishing) {
-            uiHandler.removeCallbacks(hudUpdater)
-            LfsNative.nativeSuspend()
-            GameSessionService.notifyPaused(this)
+            val online = LfsNative.nativeHasActiveRemoteConnection()
+            if (online) {
+                // Active remote/multiplayer session: do not freeze guest CPU/clocks during a transient
+                // pause (e.g. notification shade or overlay) while the EGL Surface is still valid.
+                GameSessionService.notifyActive(this, online = true)
+            } else {
+                // Single-player / menu: pause guest CPU, freeze monotonic clocks, and silence AAudio.
+                uiHandler.removeCallbacks(hudUpdater)
+                LfsNative.nativeSuspend()
+                GameSessionService.notifyPaused(this, online = false)
+            }
         }
     }
 
@@ -447,8 +456,9 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
                 Thread { LfsNative.nativeStop() }.start()
             } else {
                 // Keep suspended session alive for instant resume when user returns
+                val online = LfsNative.nativeHasActiveRemoteConnection()
                 LfsNative.nativeDetachSurface()
-                GameSessionService.notifyPaused(this)
+                GameSessionService.notifyPaused(this, online = online)
             }
         }
         super.onDestroy()
@@ -468,12 +478,14 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
             started = LfsNative.nativeAttachSurfaceAndResume(holder.surface)
             if (started) {
                 if (settings.keepInBackground) {
-                    GameSessionService.notifyActive(this)
+                    GameSessionService.notifyActive(this, online = LfsNative.nativeHasActiveRemoteConnection())
                 }
                 uiHandler.removeCallbacks(hudUpdater)
                 uiHandler.post(hudUpdater)
+                return
             }
-            return
+            // Context was lost while suspended: stop cleanly before starting a fresh session below.
+            LfsNative.nativeStop()
         }
         if (!started) {
             val res = settings.resolution
@@ -507,9 +519,12 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         uiHandler.removeCallbacks(hudUpdater)
         if (started || LfsNative.nativeIsRunning()) {
             if (settings.keepInBackground && !exiting && !isFinishing) {
-                // Suspend CPU/audio/clock and detach EGLSurface while keeping EGLContext & game alive
+                // Surface is being destroyed by Android: GLES cannot render without an ANativeWindow.
+                // Detach EGLSurface while keeping EGLContext & game alive; notify user if online.
+                val online = LfsNative.nativeHasActiveRemoteConnection()
+                controlsView.resetAllDrivingInputs()
                 LfsNative.nativeDetachSurface()
-                GameSessionService.notifyPaused(this)
+                GameSessionService.notifyPaused(this, online = online)
             } else {
                 started = false
                 LfsNative.nativeDetachSurface()

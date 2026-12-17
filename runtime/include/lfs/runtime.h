@@ -59,6 +59,7 @@ public:
     D3d9FrameStats last_frame_stats() const;
     bool is_driving_active() const;
     bool cursor_visible() const;
+    bool has_active_remote_connection() const;
     CarTelemetry car_telemetry() const;
     // Prints Winsock counters/peers/recent events (never payloads or credentials).
     void dump_net_diagnostics();

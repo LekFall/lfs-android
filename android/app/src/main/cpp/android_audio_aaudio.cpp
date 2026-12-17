@@ -1,7 +1,9 @@
 #include "android_audio_aaudio.h"
 
 #include <android/log.h>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, "LFS-AAudio", __VA_ARGS__)
 #define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LFS-AAudio", __VA_ARGS__)
@@ -97,12 +99,18 @@ void AAudioEngine::pause() {
 bool AAudioEngine::resume() {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!started_ || !paused_) return true;
-    paused_ = false;
-    if (!open_and_start_locked()) {
-        ALOGE("AAudio resume failed; continuing silently");
-        return false;
+    if (open_and_start_locked()) {
+        paused_ = false;
+        return true;
     }
-    return true;
+    // Brief single retry in case Android audio routing is still settling after unlock/BT switch.
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    if (open_and_start_locked()) {
+        paused_ = false;
+        return true;
+    }
+    ALOGE("AAudio resume failed after retry; staying muted until next resume");
+    return false;
 }
 
 void AAudioEngine::stop() {

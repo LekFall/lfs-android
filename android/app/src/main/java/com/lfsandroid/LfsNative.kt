@@ -75,6 +75,8 @@ object LfsNative {
 
     external fun nativeIsDrivingMode(): Boolean
 
+    external fun nativeHasActiveRemoteConnection(): Boolean
+
     external fun nativeGetSpeedKmh(): Float
 
     external fun nativeGetGear(): Int
