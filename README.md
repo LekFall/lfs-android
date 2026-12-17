@@ -38,7 +38,7 @@ Pre-release builds are available on the [GitHub Releases](https://github.com/Lek
 - **RAM:** 4 GB minimum recommended (6 GB+ recommended for Quality 720p)
 - **Storage:** ~2.2 GB free during automatic download & extraction (~1.6 GB once installed)
 
-> **Tested hardware:** Confirmed playable at ~40 FPS in single-player racing on an **Infinix X676C** (MediaTek Helio G99, Mali-G57 MC2, Android 12) at `854×480` (Balanced). Performance and compatibility vary across SoCs and GPU drivers; not all ARM64 devices have been tested.
+> **Tested hardware:** Developer-reported performance of approximately **40–50 FPS** in single-player driving on a limited track configuration on an **Infinix X676C** (MediaTek Helio G99, Mali-G57 MC2, Android 12) at `854×480` (Balanced), across alpha builds. This is an informal observation, not a standardized benchmark. Larger tracks, vehicle mods, AI grids and other devices may perform differently.
 
 ## Installation
 
@@ -57,10 +57,13 @@ See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md) for detaile
 
 ## Known limitations
 
+- **Legacy game version:** This runtime targets LFS 0.7G, which is no longer officially supported by the game developers. It does not support current 0.8-series clients or guarantee compatibility with current online servers.
+
 - **Online multiplayer and license activation are currently experimental and may not work.** While Winsock2 event handling has been fixed and live communication with `master.lfs.net` verified on Linux, full license activation and online racing have not yet been confirmed on physical Android hardware.
 - **Background multiplayer:** Switching away from the app destroys the Android rendering surface; active online connections may time out or disconnect when fully backgrounded.
 - **OS process termination:** Background resume preserves your race only while Android keeps the app process alive; if Android terminates the process under heavy memory pressure, `LFS.exe` will cold-start on the next launch.
 - **Alpha software:** Visual glitches, driver-specific OpenGL ES issues, or performance dips on large AI grids may occur on some devices.
+- **Diagnostics privacy:** Exported archives may include unfiltered game configuration and log files. Inspect them and remove personal information before sharing publicly.
 - **Debug signing key (alpha):** Current `1.0.0-alpha` builds are signed with the project's alpha keystore (`SHA-256: 7742752f...`) to preserve in-place upgrades for existing alpha testers. See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md#signing--upgrades) for details.
 
 ## Building
@@ -89,4 +92,4 @@ Technical architecture, JIT optimization notes, and Linux test commands are docu
 
 - **Independent project:** LFS Android is an unofficial community project and is not affiliated with, endorsed by, or associated with the developers of Live for Speed.
 - **Live for Speed:** Live for Speed is © Scawen Roberts, Eric Bailey, and Victor van Vlaardingen. All game assets and binaries remain the property of their respective owners and are subject to the official Live for Speed licence.
-- **Open-source components:** This project statically links a patched build of **Unicorn 2 / QEMU TCG** (GNU GPLv2, see [COPYING.GPLv2](COPYING.GPLv2)), along with Public Domain **LZMA SDK**, MIT/Unlicense **stb** headers, and Apache-2.0 **AndroidX** libraries. Full attributions, patch details, and licensing notes are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- **Open-source components:** This project statically links a patched build of **Unicorn 2 / QEMU TCG** (GNU GPLv2, see [COPYING.GPLv2](COPYING.GPLv2)), along with Public Domain **LZMA SDK**, MIT/Unlicense **stb** headers, and Apache-2.0 **AndroidX** libraries. Full attributions, patch details, and licensing notes are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). The licence for original project code and the GPLv2/Apache-2.0 distribution boundary require clarification before wider redistribution; third-party licence notices alone do not resolve these questions.
