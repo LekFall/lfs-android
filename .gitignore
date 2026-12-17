@@ -1,5 +1,7 @@
 # Local toolchains, downloads, game data, and build artifacts
 .venv/
+__pycache__/
+*.pyc
 work/downloads/
 work/game/
 work/LFS_run/

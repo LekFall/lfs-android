@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -57,6 +58,14 @@ public:
         if (err != UC_ERR_OK) {
             std::fprintf(stderr, "[Unicorn] uc_open failed: %s\n", uc_strerror(err));
             return false;
+        }
+
+        // Enable flat 4 GiB direct-memory TCG fast-path (1-insn [x28, wAddr, UXTW] on ARM64)
+        // unless explicitly disabled via LFS_NO_FLAT_MEM=1 for A/B benchmarking.
+        const char* no_flat = std::getenv("LFS_NO_FLAT_MEM");
+        uintptr_t flat_base = (no_flat && no_flat[0] == '1') ? 0 : mem_.flat_arena_base();
+        if (flat_base != 0) {
+            uc_set_flat_mem_base(uc_, flat_base);
         }
 
         // Map all shared guest memory regions directly backed by host pointers (zero copy!)

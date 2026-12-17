@@ -2767,8 +2767,13 @@ def main() -> int:
     apply_patch(XSAVE_HELPER_C, "xsave_helper.c xsave fpregs", XSAVE_SAVE_OLD, XSAVE_SAVE_NEW)
     apply_patch(XSAVE_HELPER_C, "xsave_helper.c xrstor fpregs", XSAVE_RESTORE_OLD, XSAVE_RESTORE_NEW)
 
-    # 6. helper.h TCG_CALL_NO_RWG + fused helpers
-    apply_patch(HELPER_H, "helper.h x87 TCG_CALL_NO_RWG & fused helpers", HELPER_H_OLD, HELPER_H_NEW)
+    # 6. helper.h TCG_CALL_NO_RWG + fused helpers (superseded cleanly by cpu_fpstt-safe flags in Stage 2)
+    helper_h_src = HELPER_H.read_text(encoding="utf-8")
+    if ("/* x86 FPU (FP64 + cpu_fpstt-safe helpers) */" not in helper_h_src and
+            "rep_movs_flat" not in helper_h_src):
+        apply_patch(HELPER_H, "helper.h x87 TCG_CALL_NO_RWG & fused helpers", HELPER_H_OLD, HELPER_H_NEW)
+    else:
+        print("[patch_unicorn] helper.h x87 helpers: Stage-2 already applied.")
 
     # 7. fpu_helper.c hardware IEEE-754 FP64 implementation
     replace_range(
@@ -2782,17 +2787,22 @@ def main() -> int:
     apply_patch(FPU_HELPER_C, "fpu_helper.c do_xrstor_fpu f64", FPU_XRSTOR_OLD, FPU_XRSTOR_NEW)
 
     # 8. translate.c inline TCG x87 + fused helpers + remove dead fip/fdp stores
-    apply_patch(TRANSLATE_C, "translate.c inline TCG x87 helpers", TRANSLATE_HELPERS_OLD, TRANSLATE_HELPERS_NEW)
-    replace_range(
-        TRANSLATE_C,
-        "translate.c x87 decoder",
-        TRANSLATE_X87_START,
-        TRANSLATE_X87_END,
-        TRANSLATE_X87_NEW,
-        "/* floats (FP64 inline TCG + fused helpers, dead fip/fdp stores removed) */",
-    )
+    if "/* Inline TCG x87 helpers (Native Hardware FP64/FP32 + cpu_fpstt TCG global) */" not in TRANSLATE_C.read_text(encoding="utf-8"):
+        apply_patch(TRANSLATE_C, "translate.c inline TCG x87 helpers", TRANSLATE_HELPERS_OLD, TRANSLATE_HELPERS_NEW)
+        replace_range(
+            TRANSLATE_C,
+            "translate.c x87 decoder",
+            TRANSLATE_X87_START,
+            TRANSLATE_X87_END,
+            TRANSLATE_X87_NEW,
+            "/* floats (FP64 inline TCG + fused helpers, dead fip/fdp stores removed) */",
+        )
+    else:
+        print("[patch_unicorn] translate.c x87 helpers: Stage-2 native FP64 already applied.")
 
-    return 0
+    # 9. Stage-2 JIT acceleration (flat arena, native hardware FP64 TCG, cross-page chaining, parity/SAHF, fast rep)
+    import patch_unicorn_jit
+    return patch_unicorn_jit.main()
 
 
 if __name__ == "__main__":

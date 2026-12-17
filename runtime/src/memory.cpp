@@ -33,6 +33,28 @@ bool GuestMemory::init() {
         {HEAP_BASE,  HEAP_SIZE,  3}, // R|W (NO EXEC -> zero QEMU SMC overhead!)
     };
 
+    // Reserve one contiguous 4 GiB + 64 KiB PROT_NONE virtual address arena (0 bytes physical RAM)
+    // so Unicorn TCG can translate every guest load/store to 1 native [flat_base + uxtw(addr)] op,
+    // with hardware MMU page-fault protection on all unmapped addresses!
+    constexpr size_t ARENA_SIZE = (1ULL << 32) + 0x10000ULL;
+    void* arena = mmap(nullptr, ARENA_SIZE, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (arena != MAP_FAILED) {
+        flat_arena_ = static_cast<uint8_t*>(arena);
+        flat_arena_size_ = ARENA_SIZE;
+        for (const auto& s : specs) {
+            uint8_t* p = flat_arena_ + s.base;
+            if (mprotect(p, s.size, PROT_READ | PROT_WRITE) != 0) {
+                std::fprintf(stderr, "[GuestMemory] mprotect failed for base=0x%08x size=0x%x\n", s.base, s.size);
+                shutdown();
+                return false;
+            }
+            regions_.push_back(MemRegion{s.base, s.size, p, s.perms});
+        }
+        return true;
+    }
+
+    // Fallback to separate per-region mmaps (SoftMMU mode)
     for (const auto& s : specs) {
         void* p = mmap(nullptr, s.size, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -47,9 +69,15 @@ bool GuestMemory::init() {
 }
 
 void GuestMemory::shutdown() {
-    for (auto& r : regions_) {
-        if (r.host_ptr) {
-            munmap(r.host_ptr, r.size);
+    if (flat_arena_) {
+        munmap(flat_arena_, flat_arena_size_);
+        flat_arena_ = nullptr;
+        flat_arena_size_ = 0;
+    } else {
+        for (auto& r : regions_) {
+            if (r.host_ptr) {
+                munmap(r.host_ptr, r.size);
+            }
         }
     }
     regions_.clear();

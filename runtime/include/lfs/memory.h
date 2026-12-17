@@ -50,6 +50,7 @@ public:
     void shutdown();
 
     const std::vector<MemRegion>& regions() const { return regions_; }
+    uintptr_t flat_arena_base() const { return reinterpret_cast<uintptr_t>(flat_arena_); }
 
     // Fast translation from 32-bit guest VA to host pointer (nullptr if invalid).
     void* to_host(uint32_t guest_addr, size_t len = 1) const;
@@ -110,6 +111,8 @@ private:
     };
 
     std::vector<MemRegion> regions_;
+    uint8_t* flat_arena_ = nullptr;
+    size_t flat_arena_size_ = 0;
     mutable std::mutex mtx_;
 
     uint32_t sys_cursor_ = SYS_BASE + 0x10000; // Reserve first 64KB of SYS for GDT/IDT/PEB
