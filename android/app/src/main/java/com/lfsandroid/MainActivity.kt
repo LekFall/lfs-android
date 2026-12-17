@@ -134,7 +134,7 @@ class MainActivity : AppCompatActivity() {
         // --- TWO-COLUMN MODERN DASHBOARD ---
         val columns = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            baselineAligned = false
+            isBaselineAligned = false
         }
 
         // LEFT COLUMN: Game Status, Import Progress & Primary DRIVE CTA
