@@ -12,7 +12,7 @@ android {
         applicationId = "com.lfsandroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
+        versionCode = 10
         versionName = "1.0.0-alpha"
 
         buildConfigField("String", "APP_VERSION", "\"1.0.0-alpha\"")
