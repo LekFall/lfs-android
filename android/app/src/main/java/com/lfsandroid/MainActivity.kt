@@ -563,7 +563,7 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
         val dir = File(settings.gameDir)
         if (!isValidLfsDir(dir)) {
             if (!BuildConfig.ENABLE_AUTO_INSTALLER) {
-                folderPicker.launch(null)
+                pickFolder.launch(null)
                 return
             }
             val st = InstallManager.state
