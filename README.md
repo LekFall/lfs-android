@@ -1,55 +1,92 @@
 <p align="center">
-  <img src="logo.png" alt="LFS-Android" width="220" />
+  <img src="logo.png" alt="LFS Android" width="160">
 </p>
 
-# LFS-Android (Live for Speed ARM64 Android Port)
+# LFS Android
 
-Native Android (ARM64 / `arm64-v8a`) runtime and launcher for **Live for Speed (0.7G)**, engineered for original 100 Hz physics accuracy, native OpenGL ES 3.2 rendering, low-latency AAudio sound, real Winsock networking, built-in official installer download & extraction, background suspend/resume, and multi-touch sim-racing controls.
+An unofficial native ARM64 Android runtime and launcher for the original **Live for Speed 0.7G** (`LFS.exe`).
 
-> **Legal Notice:** This repository and all release APKs contain **zero** Live for Speed executables, shaders, textures, tracks, cars, or other copyrighted game assets. The app can download the official free LFS installer directly from `lfs.net` on user request and unpack it on-device, or import an existing legally obtained Live for Speed installation folder.
+LFS Android runs the unmodified PC build of Live for Speed directly on Android ARM64 devices using a modified Unicorn 2 TCG JIT, a custom Win32 / DirectInput8 / DirectSound8 compatibility layer, and a Direct3D 9 to OpenGL ES 3.x translator — with touch racing controls, AAudio low-latency sound, background session suspend/resume, and a built-in installer.
 
-## Features (v1.0.0-alpha)
+## Download
 
-- **Built-in Official LFS Installer (`nsis_extract.cpp`, `LfsDownloader.kt`, `InstallManager.kt`, `InstallService.kt`)**:
-  - Downloads `LFS_S3_7G_setup.exe` directly from `lfs.net` with HTTP `Range` / `If-Range` resume, pause/resume/cancel, speed/ETA, automatic retry with backoff, and foreground progress notification.
-  - Native ARM64 solid-LZMA NSIS extractor (public-domain `LzmaDec`, path-traversal sanitisation, free-space check, atomic writes, post-extract verification).
-  - Existing **Import LFS Folder** (SAF) option preserved; installed files persist across APK upgrades.
-  - Localized RU / EN installer & background UI.
-- **Background Suspend & Instant Resume (`cpu_unicorn.cpp`, `jni_bridge.cpp`, `GameSessionService.kt`)**:
-  - Safe-point guest CPU pause/resume (with frozen monotonic guest clock and paused AAudio stream).
-  - Preserves `EGLContext` (all textures, shaders, VBOs) when `Surface` is destroyed in background, re-attaching a new `EGLSurface` on return without restarting LFS.
-  - Foreground session notification with **Resume** and **Close** actions, plus clean shutdown on critical `onTrimMemory` / task swipe-away.
-- **Real Winsock Networking (`win32_misc.cpp`)**:
-  - Real POSIX-backed `select`, `WSAEventSelect`, `WSAEnumNetworkEvents`, `WSACreateEvent`/`WaitForMultipleEvents`, non-blocking `connect` (`FD_CONNECT`), `getsockopt`/`getsockname`/`getpeername`/`shutdown`, and privacy-safe periodic network diagnostics.
-- **Graphics & Sharpness (`d3d9_gles3.cpp`, `d3dx9.cpp`, `config_migrator.cpp`)**:
-  - Direct3D 9 → OpenGL ES 3.2 translation with runtime HLSL SM2/SM3 → GLSL ES 3.00 compiler (38/38 real LFS shaders verified).
-  - Synced `Screen Info` per profile (`Performance` 640×480, `Balanced` 854×480, `Quality` 1280×720), `MaxAnisotropy = 8` reported before `CreateDevice`, full-resolution 2048px DDS textures on `Quality`, and surface-resizing `IDirect3DDevice9::Reset`.
-- **Controls & Diagnostics**:
-  - Out-of-the-box DirectInput8 5-axis virtual wheel, automatic Menu ↔ Driving HUD switching via OutGauge, 4 steering modes (Touch Wheel, Slider, Gyro Tilt, Buttons), USB/BT gamepad support.
-  - Persistent Java/native crash diagnostics (`CrashDiagnostics.kt`, `crash_handler.cpp`) and 1-tap **Export Logs (.zip)**.
+Pre-release builds are available on the [GitHub Releases](https://github.com/LekFall/lfs-android/releases) page:
 
-## Architecture
+- **Latest pre-release:** `v1.0.0-alpha` (`lfs-android-v1.0.0-alpha-arm64.apk`)
+- Verify integrity with the accompanying `.sha256` checksum file.
 
-- **`runtime/` (Shared C++20 core — compiles for Linux x86_64 & Android `arm64-v8a`)**:
-  - `GuestMemory`, `CpuContext` (`cpu_unicorn.cpp` with Unicorn 2 AArch64 TCG JIT & native FP64 x87), `pe_loader.cpp` (220/220 `LFS.exe` imports), `win32_*.cpp`, `d3d9_gles3.cpp` + `d3dx9.cpp` + `hlsl_to_glsl.cpp`, `dinput8.cpp`, `dsound8.cpp`, `config_migrator.cpp`, `nsis_extract.cpp` (+ vendored public-domain `LzmaDec`).
-- **`android/` (Gradle Kotlin + NDK `arm64-v8a` app)**:
-  - `MainActivity.kt`, `GameActivity.kt`, `TouchControlsView.kt`, `LfsDownloader.kt`, `InstallManager.kt`, `InstallService.kt`, `GameSessionService.kt`, `CrashDiagnostics.kt`, `SettingsStore.kt`, `DeviceProfile.kt`, `jni_bridge.cpp`, `installer_jni.cpp`, `android_audio_aaudio.cpp`, `crash_handler.cpp`.
+> No copyrighted Live for Speed game files are bundled in the APK or this repository.
 
-## Building & Testing
+## Features
 
-### Linux Regression Suite
+- **Unmodified Live for Speed 0.7G:** Runs the original `LFS.exe` and its original 100 Hz simulation loop.
+- **One-tap official installer:** Downloads the official free Windows installer directly from `lfs.net` (with HTTP Range resume, pause/cancel, and foreground progress notification) and unpacks it natively on-device using a streaming ARM64 NSIS/LZMA extractor.
+- **Manual folder import:** Alternatively import an existing PC Live for Speed 0.7G folder via Android Storage Access Framework (no root required).
+- **Mobile-ready racing controls:** Touch steering wheel, analog slider, gyroscope/tilt steering, or left/right buttons; progressive throttle, brake, optional clutch, handbrake, automatic or manual paddle shifting, automatic Menu ↔ Driving HUD switching, on-screen text input, and physical gamepad support.
+- **Three graphics profiles:** Auto-selected based on GPU tier, RAM, and CPU capabilities, with manual override:
+  - **Performance:** `640×480` (for entry-level and older ARM64 devices)
+  - **Balanced:** `854×480` (recommended for mid-range devices such as Helio G99 / Mali-G57)
+  - **Quality:** `1280×720` (full detail and full-resolution DDS textures for high-end devices)
+- **Background suspend & resume:** Switch to other apps or lock the screen during single-player sessions and return to your race without restarting `LFS.exe` or waiting for track rebuilding (while Android keeps the process alive).
+- **On-device diagnostics export:** One-tap `.zip` export with runtime logs, GPU info, `cfg.txt`, and crash traces for troubleshooting.
+
+## Requirements
+
+- **Architecture:** 64-bit ARM (`arm64-v8a`) Android device
+- **OS:** Android 8.0 (API 26) or newer
+- **Graphics:** OpenGL ES 3.0+ GPU (Mali, Adreno, Xclipse, PowerVR, etc.)
+- **RAM:** 4 GB minimum recommended (6 GB+ recommended for Quality 720p)
+- **Storage:** ~2.2 GB free during automatic download & extraction (~1.6 GB once installed)
+
+> **Tested hardware:** Confirmed playable at ~40 FPS in single-player racing on an **Infinix X676C** (MediaTek Helio G99, Mali-G57 MC2, Android 12) at `854×480` (Balanced). Performance and compatibility vary across SoCs and GPU drivers; not all ARM64 devices have been tested.
+
+## Installation
+
+### Option 1: Automatic installer (recommended)
+1. Download and install `lfs-android-v1.0.0-alpha-arm64.apk`.
+2. Open **LFS Android** and tap **DOWNLOAD LFS**.
+3. Wait for the official installer (~520 MB) to download and unpack on-device.
+4. Choose your graphics profile and steering style, then tap **LAUNCH LFS**.
+
+### Option 2: Import an existing PC folder
+1. Copy your legally obtained Live for Speed 0.7G folder (containing `LFS.exe` and `data/`) to your phone.
+2. Open **LFS Android**, tap **IMPORT LFS FOLDER**, and select that folder.
+3. Tap **LAUNCH LFS**.
+
+See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md) for detailed instructions on profiles, controls, background mode, and log export.
+
+## Known limitations
+
+- **Online multiplayer and license activation are currently experimental and may not work.** While Winsock2 event handling has been fixed and live communication with `master.lfs.net` verified on Linux, full license activation and online racing have not yet been confirmed on physical Android hardware.
+- **Background multiplayer:** Switching away from the app destroys the Android rendering surface; active online connections may time out or disconnect when fully backgrounded.
+- **OS process termination:** Background resume preserves your race only while Android keeps the app process alive; if Android terminates the process under heavy memory pressure, `LFS.exe` will cold-start on the next launch.
+- **Alpha software:** Visual glitches, driver-specific OpenGL ES issues, or performance dips on large AI grids may occur on some devices.
+- **Debug signing key (alpha):** Current `1.0.0-alpha` builds are signed with the project's alpha keystore (`SHA-256: 7742752f...`) to preserve in-place upgrades for existing alpha testers. See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md#signing--upgrades) for details.
+
+## Building
+
+### Prerequisites (Linux)
+- JDK 17
+- Android SDK (`platforms;android-34`, `build-tools;34.0.0`, `cmake;3.22.1`)
+- Android NDK r26d (`26.3.11579264`)
+- `git`, `python3`, `cmake`, `ninja`
+
+### Build the ARM64 APK
 ```bash
-cmake -S runtime -B work/build/linux -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-ninja -C work/build/linux test_core test_nsis test_d3d9_modes test_shaders
-./work/build/linux/test_core
-./work/build/linux/test_nsis
-./work/build/linux/test_d3d9_modes
-EGL_PLATFORM=surfaceless ./work/build/linux/test_shaders
-```
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
 
-### Android ARM64 APK
-```bash
+# Fetches pinned Unicorn 2 commit and applies JIT/performance patches
+./scripts/bootstrap_deps.sh
+
+# Builds patched ARM64 Unicorn static libraries and the Android APK
 ./scripts/build_android_apk.sh
 ```
 
-See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md) for importing game files and exporting diagnostic logs on Android.
+Technical architecture, JIT optimization notes, and Linux test commands are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Legal & licensing
+
+- **Independent project:** LFS Android is an unofficial community project and is not affiliated with, endorsed by, or associated with the developers of Live for Speed.
+- **Live for Speed:** Live for Speed is © Scawen Roberts, Eric Bailey, and Victor van Vlaardingen. All game assets and binaries remain the property of their respective owners and are subject to the official Live for Speed licence.
+- **Open-source components:** This project statically links a patched build of **Unicorn 2 / QEMU TCG** (GNU GPLv2, see [COPYING.GPLv2](COPYING.GPLv2)), along with Public Domain **LZMA SDK**, MIT/Unlicense **stb** headers, and Apache-2.0 **AndroidX** libraries. Full attributions, patch details, and licensing notes are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
