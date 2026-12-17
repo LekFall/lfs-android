@@ -2,6 +2,7 @@ package com.lfsandroid
 
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.graphics.Color
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -10,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -107,7 +109,9 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         LfsNative.listener = this
         GameSessionService.addCloseListener(this)
 
-        val root = FrameLayout(this)
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
         surfaceView = SurfaceView(this)
         surfaceView.holder.addCallback(this)
 
@@ -119,8 +123,13 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
                 LfsNative.nativeUpdateControls(steer, throttle, brake, clutch, handbrake, buttons)
             },
             onMenuTouch = { action, nx, ny ->
-                val gx = (nx * res.width).toInt().coerceIn(0, res.width - 1)
-                val gy = (ny * res.height).toInt().coerceIn(0, res.height - 1)
+                // Map full-screen touch coordinates into the centered aspect-ratio SurfaceView rectangle
+                val sx = nx * controlsView.width.coerceAtLeast(1)
+                val sy = ny * controlsView.height.coerceAtLeast(1)
+                val svW = surfaceView.width.coerceAtLeast(1)
+                val svH = surfaceView.height.coerceAtLeast(1)
+                val gx = (((sx - surfaceView.left) / svW) * res.width).toInt().coerceIn(0, res.width - 1)
+                val gy = (((sy - surfaceView.top) / svH) * res.height).toInt().coerceIn(0, res.height - 1)
                 LfsNative.nativeMouseEvent(action, gx, gy, 0)
             },
             onQuickKey = { vk, down ->
@@ -134,8 +143,18 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
             }
         )
 
-        root.addView(surfaceView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        root.addView(
+            surfaceView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
         root.addView(controlsView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            layoutSurfaceForAspectRatio(right - left, bottom - top, res.width, res.height)
+        }
         setContentView(root)
 
         // Immersive mode only after the content view exists and the DecorView is ready.
@@ -144,6 +163,28 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    }
+
+    private fun layoutSurfaceForAspectRatio(containerW: Int, containerH: Int, gameW: Int, gameH: Int) {
+        if (containerW <= 0 || containerH <= 0 || gameW <= 0 || gameH <= 0) return
+        val gameAspect = gameW.toFloat() / gameH.toFloat()
+        val viewAspect = containerW.toFloat() / containerH.toFloat()
+        val targetW: Int
+        val targetH: Int
+        if (viewAspect > gameAspect) {
+            targetH = containerH
+            targetW = (containerH * gameAspect).toInt().coerceIn(1, containerW)
+        } else {
+            targetW = containerW
+            targetH = (containerW / gameAspect).toInt().coerceIn(1, containerH)
+        }
+        val lp = surfaceView.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
+            lp.width = targetW
+            lp.height = targetH
+            lp.gravity = Gravity.CENTER
+            surfaceView.post { surfaceView.layoutParams = lp }
+        }
     }
 
     private fun updateSensorRegistration() {

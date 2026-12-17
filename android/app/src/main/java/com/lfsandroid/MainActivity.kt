@@ -754,10 +754,11 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
         val cacheFiles = shaderCacheDir.listFiles()?.sortedBy { it.name } ?: emptyList()
         val cacheTotalKb = cacheFiles.sumOf { it.length() } / 1024L
         return buildString {
-            appendLine("=== LFS-Android Diagnostics (v${BuildConfig.APP_VERSION}) ===")
+            appendLine("=== LFS-Android Diagnostics (v${BuildConfig.APP_VERSION}, code=${BuildConfig.VERSION_CODE}) ===")
             appendLine("Timestamp: ${Date()}")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
             appendLine("SoC / Hardware: ${hwInfo.socName} / ${Build.BOARD} / ${Build.HARDWARE}")
+            appendLine("GPU: ${hwInfo.gpuRenderer.ifBlank { "unknown" }} (tier=${hwInfo.gpuTier}, maxTex=${hwInfo.maxTextureSize})")
             appendLine("CPU: ${hwInfo.cpuCores} cores, max=${hwInfo.maxCoreMhz} MHz | RAM=${hwInfo.totalRamMb} MB")
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Supported ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
