@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.LfsAndroid.Splash" parent="Theme.LfsAndroid">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:statusBarColor">#030407</item>
+        <item name="android:navigationBarColor">#030407</item>
+        <item name="android:windowSplashScreenBackground">#030407</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/lfs_splash_icon</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#030407</item>
+    </style>
+</resources>

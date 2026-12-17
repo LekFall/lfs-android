@@ -13,6 +13,7 @@ import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -92,6 +93,7 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_LfsAndroid)
         super.onCreate(savedInstanceState)
         CrashDiagnostics.install(this)
         runCatching { LfsNative.nativeInstallCrashHandler(CrashDiagnostics.dir().absolutePath) }
@@ -122,6 +124,12 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(12))
         }
+        val logoView = ImageView(this).apply {
+            setImageResource(R.drawable.lfs_logo)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Live for Speed"
+        }
         val brandCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val wordmark = TextView(this).apply {
             text = "LIVE FOR SPEED"
@@ -146,6 +154,7 @@ class MainActivity : AppCompatActivity(), InstallManager.Listener {
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
 
+        header.addView(logoView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply { rightMargin = dp(12) })
         header.addView(brandCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(hwChip)
         page.addView(header)

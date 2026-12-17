@@ -9,4 +9,10 @@
         <item name="colorPrimary">#162030</item>
         <item name="colorPrimaryDark">#0A0E14</item>
     </style>
+
+    <style name="Theme.LfsAndroid.Splash" parent="Theme.LfsAndroid">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:statusBarColor">#030407</item>
+        <item name="android:navigationBarColor">#030407</item>
+    </style>
 </resources>

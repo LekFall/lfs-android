@@ -208,7 +208,7 @@ class GameSessionService : Service() {
         val title = getString(R.string.bg_notif_title)
         val text = getString(if (paused) R.string.bg_notif_paused else R.string.bg_notif_running)
         val b = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(if (paused) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_stat_lfs)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(resumeActivityPi())

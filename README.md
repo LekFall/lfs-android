@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="LFS-Android" width="220" />
+</p>
+
 # LFS-Android (Live for Speed ARM64 Android Port)
 
 Native Android (ARM64 / `arm64-v8a`) runtime and launcher for **Live for Speed (0.7G)**, engineered for original 100 Hz physics accuracy, native OpenGL ES 3.2 rendering, low-latency AAudio sound, real Winsock networking, built-in official installer download & extraction, background suspend/resume, and multi-touch sim-racing controls.
