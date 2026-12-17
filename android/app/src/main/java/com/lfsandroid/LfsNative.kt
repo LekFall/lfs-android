@@ -37,7 +37,17 @@ object LfsNative {
         gearboxMode: Int
     ): Boolean
 
+    external fun nativeIsRunning(): Boolean
+
+    external fun nativeIsSuspended(): Boolean
+
+    external fun nativeSuspend()
+
+    external fun nativeResume()
+
     external fun nativeDetachSurface()
+
+    external fun nativeAttachSurfaceAndResume(surface: Surface): Boolean
 
     external fun nativeStop()
 

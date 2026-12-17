@@ -52,6 +52,13 @@ class SettingsStore(context: Context) {
             prefs.edit()
                 .putBoolean("a6_profile_init", true)
                 .putBoolean("cfg_profile_dirty", true)
+                .putBoolean("v100_screen_sync", true)
+                .apply()
+        } else if (!prefs.getBoolean("v100_screen_sync", false)) {
+            // One-time upgrade sync so cfg.txt Screen Info matches the selected profile (fixes 1280x720 staying at 854x480)
+            prefs.edit()
+                .putBoolean("cfg_profile_dirty", true)
+                .putBoolean("v100_screen_sync", true)
                 .apply()
         }
     }
@@ -137,4 +144,12 @@ class SettingsStore(context: Context) {
     var showFps: Boolean
         get() = prefs.getBoolean("show_fps", true)
         set(v) = prefs.edit().putBoolean("show_fps", v).apply()
+
+    var keepInBackground: Boolean
+        get() = prefs.getBoolean("keep_in_background", true)
+        set(v) = prefs.edit().putBoolean("keep_in_background", v).apply()
+
+    var stopOnLowMemory: Boolean
+        get() = prefs.getBoolean("stop_on_low_memory", true)
+        set(v) = prefs.edit().putBoolean("stop_on_low_memory", v).apply()
 }

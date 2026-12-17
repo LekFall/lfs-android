@@ -72,8 +72,43 @@ void LfsRuntime::request_stop() {
     // that shutdown() is joining).
     std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
     if (!lock.owns_lock()) return;
-    if (win32_) win32_->post_quit();
+    if (win32_) {
+        win32_->set_clock_paused(false);
+        win32_->set_worker_threads_paused(false);
+        win32_->post_quit();
+    }
     if (main_cpu_) main_cpu_->request_stop(0);
+}
+
+void LfsRuntime::set_pause_barrier(std::function<void()> on_pause_barrier) {
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_);
+    if (main_cpu_) main_cpu_->set_pause_barrier(std::move(on_pause_barrier));
+}
+
+void LfsRuntime::request_pause(bool paused) {
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    if (win32_) win32_->set_worker_threads_paused(paused);
+    if (main_cpu_) main_cpu_->request_pause(paused);
+}
+
+bool LfsRuntime::wait_until_paused(uint32_t timeout_ms) {
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock()) return true;
+    if (!main_cpu_) return true;
+    return main_cpu_->wait_until_paused(timeout_ms);
+}
+
+bool LfsRuntime::is_paused() const {
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !main_cpu_) return false;
+    return main_cpu_->is_paused();
+}
+
+void LfsRuntime::set_clock_paused(bool paused) {
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    if (win32_) win32_->set_clock_paused(paused);
 }
 
 void LfsRuntime::shutdown() {

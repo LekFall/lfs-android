@@ -349,8 +349,46 @@ bool Win32State::close_handle(uint32_t handle) {
     return true;
 }
 
+uint64_t Win32State::guest_now_ns() const {
+    uint64_t frozen = clock_frozen_at_ns_.load(std::memory_order_acquire);
+    uint64_t base = frozen ? frozen : now_ns();
+    uint64_t paused = clock_paused_total_ns_.load(std::memory_order_acquire);
+    return base > paused ? (base - paused) : 0;
+}
+
+void Win32State::set_clock_paused(bool paused) {
+    if (paused) {
+        uint64_t expected = 0;
+        clock_frozen_at_ns_.compare_exchange_strong(expected, now_ns(), std::memory_order_acq_rel);
+    } else {
+        uint64_t frozen = clock_frozen_at_ns_.exchange(0, std::memory_order_acq_rel);
+        if (frozen != 0) {
+            uint64_t cur = now_ns();
+            if (cur > frozen) {
+                clock_paused_total_ns_.fetch_add(cur - frozen, std::memory_order_acq_rel);
+            }
+        }
+    }
+}
+
+void Win32State::set_worker_threads_paused(bool paused) {
+    workers_paused_.store(paused, std::memory_order_release);
+    std::vector<std::shared_ptr<Win32Thread>> ths;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        ths = threads_;
+    }
+    for (auto& t : ths) {
+        if (t && !t->finished.load(std::memory_order_acquire) && t->cpu) {
+            t->cpu->request_pause(paused);
+        }
+    }
+}
+
 uint32_t Win32State::get_tick_ms() const {
-    return static_cast<uint32_t>((now_ns() - start_time_ns_) / 1000000ULL) + 1000u;
+    uint64_t cur = guest_now_ns();
+    uint64_t elapsed = cur > start_time_ns_ ? (cur - start_time_ns_) : 0;
+    return static_cast<uint32_t>(elapsed / 1000000ULL) + 1000u;
 }
 
 uint32_t Win32State::get_last_error(uint32_t tid) const {
@@ -854,6 +892,9 @@ void Win32State::register_kernel32() {
             }
             auto cpu = create_unicorn_cpu(mem_, thunks_);
             if (cpu && cpu->init(th->tid, th->stack_top, th->teb_base, peb_base_)) {
+                if (workers_paused_.load(std::memory_order_acquire)) {
+                    cpu->request_pause(true);
+                }
                 th->cpu = std::move(cpu);
                 uint32_t rc = th->cpu->call_stdcall(th->entry_fn, {th->param});
                 th->exit_code.store(rc);
@@ -1187,8 +1228,8 @@ void Win32State::register_kernel32() {
         c.set_ret(c.mem.write_cstr(c.arg(1), it->second, c.arg(2)));
     });
     // Bonus common Kernel32 functions resolved via GetProcAddress
-    K("QueryPerformanceCounter", 1, [](ThunkCall& c) {
-        uint64_t ns = now_ns();
+    K("QueryPerformanceCounter", 1, [this](ThunkCall& c) {
+        uint64_t ns = guest_now_ns();
         c.mem.write<uint64_t>(c.arg(0), ns / 100); // 10 MHz counter
         c.set_ret(1);
     });

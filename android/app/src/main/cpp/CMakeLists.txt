@@ -25,6 +25,7 @@ target_link_libraries(lfs_core PUBLIC unicorn_static unicorn_x86 unicorn_common)
 
 add_library(lfs_runtime SHARED
     jni_bridge.cpp
+    installer_jni.cpp
     android_audio_aaudio.cpp
     crash_handler.cpp
 )
@@ -35,8 +36,8 @@ target_include_directories(lfs_runtime PRIVATE
 )
 
 target_compile_definitions(lfs_runtime PRIVATE
-    LFS_ANDROID_VERSION="0.1.0-alpha.8"
-    LFS_ANDROID_VERSION_CODE=8
+    LFS_ANDROID_VERSION="1.0.0-alpha"
+    LFS_ANDROID_VERSION_CODE=9
 )
 
 target_link_libraries(lfs_runtime PRIVATE

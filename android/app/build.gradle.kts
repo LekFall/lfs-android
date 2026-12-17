@@ -12,10 +12,10 @@ android {
         applicationId = "com.lfsandroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.1.0-alpha.8"
+        versionCode = 9
+        versionName = "1.0.0-alpha"
 
-        buildConfigField("String", "APP_VERSION", "\"0.1.0-alpha.8\"")
+        buildConfigField("String", "APP_VERSION", "\"1.0.0-alpha\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inst_channel">LFS installer</string>
+    <string name="inst_notif_title">Live for Speed installation</string>
+    <string name="inst_notif_downloading">Downloading… %1$d%% • %2$s/s</string>
+    <string name="inst_notif_extracting">Extracting… %1$d%% • %2$d / %3$d files</string>
+    <string name="inst_notif_paused">Paused • %1$d%%</string>
+
+    <string name="btn_download_lfs">DOWNLOAD LFS</string>
+    <string name="btn_import_lfs">IMPORT LFS FOLDER</string>
+    <string name="btn_import_files">Import Files</string>
+    <string name="inst_pause">Pause</string>
+    <string name="inst_resume">Resume</string>
+    <string name="inst_cancel">Cancel</string>
+    <string name="inst_retry">Retry</string>
+    <string name="inst_dismiss">OK</string>
+
+    <string name="inst_preparing">Preparing…</string>
+    <string name="inst_downloading">Downloading LFS installer</string>
+    <string name="inst_extracting">Extracting game files</string>
+    <string name="inst_verifying">Verifying files…</string>
+    <string name="inst_paused_download">Download paused</string>
+    <string name="inst_paused_extract">Installation paused</string>
+    <string name="inst_ready">LFS is installed and ready</string>
+    <string name="inst_failed">Installation failed</string>
+
+    <string name="inst_progress_download">%1$s of %2$s • %3$d%%</string>
+    <string name="inst_speed_eta">%1$s/s • %2$s left</string>
+    <string name="inst_speed_only">%1$s/s</string>
+    <string name="inst_retrying">Connection problem, retrying (%1$s)…</string>
+    <string name="inst_progress_extract">%1$d%% • %2$d of %3$d files</string>
+    <string name="inst_current_file">%1$s</string>
+    <string name="inst_backup_note">Previous LFS folder was kept as: %1$s</string>
+
+    <string name="inst_err_space">Not enough free storage. Needed: %1$s, available: %2$s. Free up space and retry.</string>
+    <string name="inst_err_network">Network error. Check your connection and retry. (%1$s)</string>
+    <string name="inst_err_extract">Could not unpack the installer: %1$s</string>
+    <string name="inst_err_verify">The installed files failed verification: %1$s</string>
+    <string name="inst_err_storage">Storage error: %1$s</string>
+    <string name="inst_err_other">Unexpected error: %1$s</string>
+
+    <string name="inst_legal">Downloads the official free LFS installer (about 520 MB) directly from lfs.net. Live for Speed is © Scawen Roberts, Eric Bailey and Victor van Vlaardingen; use is subject to the LFS licence. The files are unpacked on this device.</string>
+    <string name="inst_mobile_data_hint">Wi-Fi is recommended: the download is about 520 MB and the game needs about 1.6 GB.</string>
+    <string name="inst_notif_permission_hint">Allow notifications to see download progress while the app is in the background.</string>
+
+    <string name="bg_channel">Background game session</string>
+    <string name="bg_notif_title">Live for Speed</string>
+    <string name="bg_notif_running">Simulation active</string>
+    <string name="bg_notif_paused">Paused in background • Tap to resume</string>
+    <string name="bg_action_resume">Resume</string>
+    <string name="bg_action_close">Close</string>
+    <string name="btn_resume_race">RESUME RACE</string>
+    <string name="btn_close_session">Close Session</string>
+    <string name="status_paused_bg">●  PAUSED IN BACKGROUND</string>
+    <string name="pref_keep_in_bg">Keep game paused in background (instant resume)</string>
+    <string name="pref_stop_low_mem">Close automatically on critical low memory</string>
+</resources>

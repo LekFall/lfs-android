@@ -1,0 +1,8 @@
+README.txt 170 da682b6a893571a5
+data/shared_a.bin 2000 9b1fc5ab065416d8
+data/shared_b.bin 2000 9b1fc5ab065416d8
+data/sub/again/Z.bin 5000 8d64432cbd03c6fb
+data/sub/big.bin 80000 05450a47452d9610
+data/sub/empty.dat 0 cbf29ce484222325
+data/sub/nested/deep.bin 5000 8d64432cbd03c6fb
+# mtime README.txt 1700000000

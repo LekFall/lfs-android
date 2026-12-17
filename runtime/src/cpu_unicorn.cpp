@@ -5,9 +5,11 @@
 #include <unicorn/unicorn.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace lfs {
@@ -215,10 +217,49 @@ public:
     uint32_t teb_base() const override { return teb_base_; }
 
     bool run(uint32_t start_eip, uint32_t stop_addr) override {
+        ++run_depth_;
+        running_.store(true, std::memory_order_release);
+        struct DepthGuard {
+            UnicornCpuContext* self;
+            ~DepthGuard() {
+                if (--self->run_depth_ == 0) {
+                    std::lock_guard<std::mutex> lk(self->pause_mtx_);
+                    self->running_.store(false, std::memory_order_release);
+                    self->pause_cv_.notify_all();
+                }
+            }
+        } depth_guard{this};
+
         uint32_t eip = start_eip;
-        while (!stop_requested_.load(std::memory_order_relaxed)) {
+        while (!stop_requested_.load(std::memory_order_acquire)) {
+            if (pause_requested_.load(std::memory_order_acquire)) {
+                enter_pause_barrier();
+                if (stop_requested_.load(std::memory_order_acquire)) {
+                    return true;
+                }
+            }
+
             pending_cb_thunk_ = 0;
+            paused_at_thunk_ = false;
+            post_thunk_paused_ = false;
             uc_err err = uc_emu_start(uc_, eip, stop_addr, 0, 0);
+
+            if (post_thunk_paused_) {
+                post_thunk_paused_ = false;
+                set_reg(Reg32::ESP, post_thunk_new_esp_);
+                eip = post_thunk_ret_eip_;
+                set_reg(Reg32::EIP, eip);
+                if (stop_addr != 0 && eip == stop_addr) {
+                    return true;
+                }
+                continue;
+            }
+
+            if (paused_at_thunk_) {
+                paused_at_thunk_ = false;
+                eip = get_reg(Reg32::EIP);
+                continue;
+            }
 
             if (pending_cb_thunk_ != 0) {
                 uint32_t thunk_id = pending_cb_thunk_;
@@ -238,7 +279,7 @@ public:
                               std::chrono::steady_clock::now() - t0).count();
                 thunk_time_ns_.fetch_add(static_cast<uint64_t>(dt > 0 ? dt : 0), std::memory_order_relaxed);
 
-                if (stop_requested_.load(std::memory_order_relaxed)) {
+                if (stop_requested_.load(std::memory_order_acquire)) {
                     return true;
                 }
 
@@ -252,19 +293,19 @@ public:
             }
 
             if (err != UC_ERR_OK) {
-                if (stop_requested_.load(std::memory_order_relaxed)) return true;
+                if (stop_requested_.load(std::memory_order_acquire)) return true;
                 std::fprintf(stderr, "[Unicorn][tid=%u] Execution stopped with error: %s\n",
                              thread_id_, uc_strerror(err));
                 dump_regs();
                 return false;
             }
 
-            // Reached stop_addr cleanly or stopped normally
+            // Reached stop_addr cleanly or stopped normally (including pause interrupt)
             uint32_t cur_eip = get_reg(Reg32::EIP);
             if (stop_addr != 0 && cur_eip == stop_addr) {
                 return true;
             }
-            if (stop_requested_.load(std::memory_order_relaxed)) {
+            if (stop_requested_.load(std::memory_order_acquire)) {
                 return true;
             }
             eip = cur_eip;
@@ -308,16 +349,59 @@ public:
 
     void request_stop(uint32_t exit_code) override {
         exit_code_.store(exit_code, std::memory_order_relaxed);
-        stop_requested_.store(true, std::memory_order_relaxed);
+        stop_requested_.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(pause_mtx_);
+            pause_cv_.notify_all();
+        }
         if (uc_) uc_emu_stop(uc_);
     }
 
     bool is_stop_requested() const override {
-        return stop_requested_.load(std::memory_order_relaxed);
+        return stop_requested_.load(std::memory_order_acquire);
     }
 
     uint32_t exit_code() const override {
         return exit_code_.load(std::memory_order_relaxed);
+    }
+
+    void set_pause_barrier(std::function<void()> on_pause_barrier) override {
+        std::lock_guard<std::mutex> lk(pause_mtx_);
+        pause_barrier_ = std::move(on_pause_barrier);
+    }
+
+    void request_pause(bool paused) override {
+        pause_requested_.store(paused, std::memory_order_release);
+        if (!paused) {
+            std::lock_guard<std::mutex> lk(pause_mtx_);
+            pause_cv_.notify_all();
+        }
+    }
+
+    bool is_paused() const override {
+        return paused_.load(std::memory_order_acquire);
+    }
+
+    bool wait_until_paused(uint32_t timeout_ms) override {
+        auto done = [this]() {
+            return paused_.load(std::memory_order_acquire) ||
+                   stop_requested_.load(std::memory_order_acquire) ||
+                   !running_.load(std::memory_order_acquire);
+        };
+        std::unique_lock<std::mutex> lk(pause_mtx_);
+        if (done()) return true;
+        // Wait briefly for a natural thunk-boundary pause (<1ms during gameplay) so we
+        // never race with Unicorn executing a thunk stub's RET imm16.
+        uint32_t first_wait = std::min<uint32_t>(timeout_ms, 30u);
+        if (pause_cv_.wait_for(lk, std::chrono::milliseconds(first_wait), done)) {
+            return true;
+        }
+        // Still running after 30ms => pure-CPU loop with no thunks; safe to interrupt Unicorn.
+        if (pause_requested_.load(std::memory_order_acquire) && uc_) {
+            uc_emu_stop(uc_);
+        }
+        uint32_t rem = (timeout_ms > first_wait) ? (timeout_ms - first_wait) : 0u;
+        return pause_cv_.wait_for(lk, std::chrono::milliseconds(rem), done);
     }
 
     uint64_t thunk_call_count() const override {
@@ -350,8 +434,39 @@ public:
     }
 
 private:
+    void enter_pause_barrier() {
+        std::function<void()> barrier;
+        {
+            std::lock_guard<std::mutex> lk(pause_mtx_);
+            paused_.store(true, std::memory_order_release);
+            barrier = pause_barrier_;
+            pause_cv_.notify_all();
+        }
+        if (barrier) {
+            barrier();
+        } else {
+            std::unique_lock<std::mutex> lk(pause_mtx_);
+            pause_cv_.wait(lk, [this]() {
+                return !pause_requested_.load(std::memory_order_acquire) ||
+                       stop_requested_.load(std::memory_order_acquire);
+            });
+        }
+        {
+            std::lock_guard<std::mutex> lk(pause_mtx_);
+            paused_.store(false, std::memory_order_release);
+            pause_cv_.notify_all();
+        }
+    }
+
     static void on_thunk_code(uc_engine* uc, uint64_t address, uint32_t /*size*/, void* user_data) {
         auto* self = static_cast<UnicornCpuContext*>(user_data);
+        // Safe-point pause BEFORE touching the thunk handler: on resume EIP restarts
+        // at `address`, so the thunk runs cleanly once.
+        if (self->pause_requested_.load(std::memory_order_acquire)) {
+            self->paused_at_thunk_ = true;
+            uc_emu_stop(uc);
+            return;
+        }
         const ThunkEntry* entry = self->thunks_.get_by_addr(static_cast<uint32_t>(address));
         if (!entry || !entry->handler) return;
 
@@ -373,6 +488,16 @@ private:
         auto dt = std::chrono::duration_cast<std::chrono::nanoseconds>(
                       std::chrono::steady_clock::now() - t0).count();
         self->thunk_time_ns_.fetch_add(static_cast<uint64_t>(dt > 0 ? dt : 0), std::memory_order_relaxed);
+
+        // If pause was requested while the handler was running, emulate RET imm16 in run()
+        // so we never risk re-entering this thunk on resume.
+        if (self->pause_requested_.load(std::memory_order_acquire)) {
+            self->post_thunk_ret_eip_ = ret_addr;
+            self->post_thunk_new_esp_ = esp + 4 + entry->stack_cleanup;
+            self->post_thunk_paused_ = true;
+            uc_emu_stop(uc);
+            return;
+        }
         // Unicorn now immediately executes the `RET imm16` instruction at `address`!
     }
 
@@ -396,8 +521,19 @@ private:
     uint32_t thread_id_ = 1;
     uint32_t teb_base_ = 0;
     uint32_t pending_cb_thunk_ = 0;
+    uint32_t run_depth_ = 0;
+    bool paused_at_thunk_ = false;
+    bool post_thunk_paused_ = false;
+    uint32_t post_thunk_ret_eip_ = 0;
+    uint32_t post_thunk_new_esp_ = 0;
 
+    std::atomic<bool> running_{false};
     std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> pause_requested_{false};
+    std::atomic<bool> paused_{false};
+    mutable std::mutex pause_mtx_;
+    std::condition_variable pause_cv_;
+    std::function<void()> pause_barrier_;
     std::atomic<uint32_t> exit_code_{0};
     std::atomic<uint64_t> thunk_calls_{0};
     std::atomic<uint64_t> thunk_time_ns_{0};

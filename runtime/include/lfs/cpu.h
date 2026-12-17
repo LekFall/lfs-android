@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -42,6 +43,15 @@ public:
     virtual void request_stop(uint32_t exit_code = 0) = 0;
     virtual bool is_stop_requested() const = 0;
     virtual uint32_t exit_code() const = 0;
+
+    // Cooperative safe-point pause/resume (for Android background suspend).
+    // If on_pause_barrier is set, it runs on the CPU thread at a safe point
+    // (outside any thunk or GLES call) and should block until resumed or stopped.
+    // Otherwise the CPU thread parks internally until request_pause(false).
+    virtual void set_pause_barrier(std::function<void()> on_pause_barrier) = 0;
+    virtual void request_pause(bool paused) = 0;
+    virtual bool is_paused() const = 0;
+    virtual bool wait_until_paused(uint32_t timeout_ms) = 0;
 
     virtual uint64_t thunk_call_count() const = 0;
     virtual uint64_t thunk_time_ns() const = 0;

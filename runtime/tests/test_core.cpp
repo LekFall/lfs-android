@@ -9,12 +9,15 @@
 #include "lfs/win32.h"
 
 #include <arpa/inet.h>
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 using namespace lfs;
@@ -758,6 +761,20 @@ int main() {
         CHECK(cfg_all.find("Control Mode 0 1") != std::string::npos);
         CHECK(cfg_all.find("OutGauge Mode 1") != std::string::npos);
         CHECK(cfg_all.find("Shadow Mode 2") != std::string::npos);
+        CHECK(cfg_all.find("Screen Info 0 60 854 480") != std::string::npos);
+
+        // Switching to Quality must update Screen Info to 1280x720 with full-res textures & AF8
+        opts.graphics_profile = GraphicsProfile::Quality;
+        opts.apply_graphics_profile = true;
+        ConfigMigrationReport rep_q = prepare_game_config(tmp_dir.string(), opts);
+        CHECK(rep_q.updated_cfg);
+        {
+            std::ifstream cfq(tmp_dir / "cfg.txt");
+            std::string q_all((std::istreambuf_iterator<char>(cfq)), std::istreambuf_iterator<char>());
+            CHECK(q_all.find("Screen Info 0 60 1280 720") != std::string::npos);
+            CHECK(q_all.find("Half Tex Res 0") != std::string::npos);
+            CHECK(q_all.find("Filter AF 8") != std::string::npos);
+        }
 
         // 8d. Verify Win32State OutGauge/OutSim decoding & auto Menu/Drive detection
         HostPlatform hp;
@@ -948,6 +965,114 @@ int main() {
         CHECK(rr == 2);
 
         std::printf("[PASS] Test 10: WS2_32 localhost socket/select/WSAEventSelect passed\n");
+    }
+
+    // --- Test 11: Cooperative safe-point pause/resume, clock freeze, stop-while-paused ---
+    {
+        GuestMemory pmem;
+        CHECK(pmem.init());
+        ThunkTable pthunks(pmem);
+        CHECK(pthunks.init());
+
+        std::atomic<uint32_t> thunk_hits{0};
+        uint32_t inc_thunk = pthunks.register_thunk("TEST.DLL!inc", 1, [&](ThunkCall& c) {
+            uint32_t expected = c.arg(0);
+            uint32_t prev = thunk_hits.fetch_add(1, std::memory_order_relaxed);
+            // Verify zero double-execution: arg(0) must strictly equal prev!
+            c.set_ret(prev == expected ? 1u : 0u);
+        });
+
+        // Guest loop: ecx = 0; while (ecx < 50000) { if (!inc(ecx)) break; ecx++; }
+        // Returns ecx in EAX.
+        uint32_t code = GuestMemory::IMAGE_BASE + 0x4000;
+        std::vector<uint8_t> prog;
+        auto pb = [&](std::initializer_list<uint8_t> bs) { prog.insert(prog.end(), bs); };
+        auto p32 = [&](uint32_t v) {
+            prog.push_back(v & 0xFF); prog.push_back((v >> 8) & 0xFF);
+            prog.push_back((v >> 16) & 0xFF); prog.push_back((v >> 24) & 0xFF);
+        };
+        pb({0x31, 0xC9});                     // xor ecx, ecx
+        size_t loop = prog.size();
+        pb({0x81, 0xF9}); p32(50000);         // cmp ecx, 50000
+        pb({0x73, 0x14});                     // jae done (+20)
+        pb({0x51});                           // push ecx (save)
+        pb({0x51});                           // push ecx (arg 0)
+        pb({0xB8}); p32(inc_thunk);           // mov eax, inc_thunk
+        pb({0xFF, 0xD0});                     // call eax
+        pb({0x59});                           // pop ecx
+        pb({0x85, 0xC0});                     // test eax, eax
+        pb({0x74, 0x06});                     // jz done (+6)
+        pb({0x41});                           // inc ecx
+        int32_t back = static_cast<int32_t>(loop) - static_cast<int32_t>(prog.size() + 5);
+        pb({0xE9}); p32(static_cast<uint32_t>(back)); // jmp loop
+        // done:
+        pb({0x89, 0xC8});                     // mov eax, ecx
+        pb({0xC3});                           // ret
+        std::memcpy(pmem.to_host(code, prog.size()), prog.data(), prog.size());
+
+        uint32_t sp = 0, teb = 0;
+        CHECK(pmem.alloc_thread_slot(sp, teb) >= 0);
+        auto pcpu = create_unicorn_cpu(pmem, pthunks);
+        CHECK(pcpu->init(1, sp, teb, pmem.alloc_sys(0x1000)));
+
+        std::atomic<bool> done{false};
+        uint32_t ret_val = 0;
+        std::thread worker([&]() {
+            ret_val = pcpu->call_stdcall(code, {});
+            done.store(true, std::memory_order_release);
+        });
+
+        // Rapidly pause and resume 6 times while the guest runs
+        for (int i = 0; i < 6 && !done.load(std::memory_order_acquire); ++i) {
+            pcpu->request_pause(true);
+            CHECK(pcpu->wait_until_paused(1000));
+            uint32_t snap1 = thunk_hits.load(std::memory_order_relaxed);
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            uint32_t snap2 = thunk_hits.load(std::memory_order_relaxed);
+            CHECK(snap1 == snap2); // frozen while paused
+            pcpu->request_pause(false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        worker.join();
+        CHECK(ret_val == 50000);
+        CHECK(thunk_hits.load() == 50000);
+
+        // Also test stop-while-paused in an infinite loop + monotonic clock freeze
+        uint32_t inf_code = GuestMemory::IMAGE_BASE + 0x5000;
+        uint8_t inf_bytes[] = {0xEB, 0xFE}; // jmp $
+        std::memcpy(pmem.to_host(inf_code, sizeof(inf_bytes)), inf_bytes, sizeof(inf_bytes));
+        auto pcpu2 = create_unicorn_cpu(pmem, pthunks);
+        uint32_t sp2 = 0, teb2 = 0;
+        CHECK(pmem.alloc_thread_slot(sp2, teb2) >= 0);
+        CHECK(pcpu2->init(2, sp2, teb2, pmem.alloc_sys(0x1000)));
+        std::thread inf_worker([&]() {
+            pcpu2->run(inf_code, 0);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        pcpu2->request_pause(true);
+        CHECK(pcpu2->wait_until_paused(500));
+        CHECK(pcpu2->is_paused());
+        pcpu2->request_stop(0);
+        inf_worker.join();
+
+        // Test monotonic guest clock freeze in Win32State
+        HostPlatform hp;
+        hp.game_dir = "/tmp";
+        Win32State w32(pmem, pthunks, hp);
+        CHECK(w32.init(pmem.alloc_sys(0x1000), GuestMemory::IMAGE_BASE, "LFS.exe"));
+        w32.set_clock_paused(true);
+        uint32_t t_a = w32.get_tick_ms();
+        uint64_t ns_a = w32.guest_now_ns();
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        CHECK(w32.get_tick_ms() == t_a);
+        CHECK(w32.guest_now_ns() == ns_a);
+        w32.set_clock_paused(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        uint32_t t_b = w32.get_tick_ms();
+        CHECK(t_b >= t_a + 15 && t_b < t_a + 100);
+        w32.shutdown();
+
+        std::printf("[PASS] Test 11: Safe-point pause/resume (0 double-thunks), pure-CPU stop-while-paused, clock freeze passed\n");
     }
 
     return 0;

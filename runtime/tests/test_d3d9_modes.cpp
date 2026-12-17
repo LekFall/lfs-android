@@ -124,6 +124,17 @@ static bool test_d3d9_api_contracts(uint32_t req_w, uint32_t req_h, uint32_t exp
     if (vcall(12, {p_d3d, 0, 1, 22, 22, 75}) != 0) return false;
     if (vcall(12, {p_d3d, 0, 1, 22, 22, 999}) == 0) return false;
 
+    // 6b. GetDeviceCaps (slot 14) must advertise MaxAnisotropy >= 8 even before CreateDevice
+    {
+        uint32_t caps_va = mem.heap_alloc(304, true);
+        if (vcall(14, {p_d3d, 0, 1, caps_va}) != 0) return false;
+        uint32_t max_aniso = mem.read<uint32_t>(caps_va + 108);
+        if (max_aniso < 8) {
+            std::fprintf(stderr, "[FAIL] GetDeviceCaps MaxAnisotropy=%u (< 8) before CreateDevice\n", max_aniso);
+            return false;
+        }
+    }
+
     // 7. USER32 MonitorFromRect + GetMonitorInfoA consistency
     uint32_t fn_mfr = thunks.find_by_name("USER32.DLL!MonitorFromRect");
     uint32_t fn_gmi = thunks.find_by_name("USER32.DLL!GetMonitorInfoA");

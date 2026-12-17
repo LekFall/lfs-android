@@ -19,6 +19,8 @@ add_library(lfs_core STATIC
     src/dinput8.cpp
     src/dsound8.cpp
     src/config_migrator.cpp
+    src/nsis_extract.cpp
+    third_party/lzma/LzmaDec.c
     src/runtime.cpp
 )
 
@@ -63,6 +65,13 @@ else()
 
     add_executable(test_d3d9_modes tests/test_d3d9_modes.cpp)
     target_link_libraries(test_d3d9_modes PRIVATE lfs_core)
+
+    add_executable(test_nsis tests/test_nsis.cpp)
+    target_link_libraries(test_nsis PRIVATE lfs_core)
+    target_compile_definitions(test_nsis PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+
+    add_executable(nsis_extract_cli tools/nsis_extract_cli.cpp)
+    target_link_libraries(nsis_extract_cli PRIVATE lfs_core)
 
     add_executable(lfs_runner src/main_linux.cpp)
     target_link_libraries(lfs_runner PRIVATE lfs_core)

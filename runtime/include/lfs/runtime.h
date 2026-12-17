@@ -33,6 +33,13 @@ public:
     void request_stop();
     void shutdown();
 
+    // Cooperative safe-point suspend/resume (for background mode).
+    void set_pause_barrier(std::function<void()> on_pause_barrier);
+    void request_pause(bool paused);
+    bool wait_until_paused(uint32_t timeout_ms);
+    bool is_paused() const;
+    void set_clock_paused(bool paused);
+
     // Thread-safe input & audio APIs for Android JNI / Linux test harness
     void update_input_state(const InputState& state);
     void post_key_event(uint8_t vk, bool down, uint32_t char_code = 0);

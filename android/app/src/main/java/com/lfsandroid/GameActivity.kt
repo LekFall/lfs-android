@@ -1,5 +1,6 @@
 package com.lfsandroid
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -31,7 +32,7 @@ import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
-class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventListener, LfsNative.Listener {
+class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventListener, LfsNative.Listener, GameSessionService.CloseListener {
 
     private lateinit var settings: SettingsStore
     private lateinit var surfaceView: SurfaceView
@@ -42,6 +43,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     private val uiHandler = Handler(Looper.getMainLooper())
     @Volatile private var started = false
     @Volatile private var exiting = false
+    @Volatile private var surfaceValid = false
 
     // Tilt sensor smoothing + zero calibration
     private var tiltFiltered = 0f
@@ -103,6 +105,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         LfsNative.listener = this
+        GameSessionService.addCloseListener(this)
 
         val root = FrameLayout(this)
         surfaceView = SurfaceView(this)
@@ -301,9 +304,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         if (exiting) return
         exiting = true
         uiHandler.removeCallbacks(hudUpdater)
-        LfsNative.listener = null
+        if (LfsNative.listener === this) LfsNative.listener = null
+        GameSessionService.stopService(this)
         Thread {
-            if (started) {
+            if (started || LfsNative.nativeIsRunning()) {
                 started = false
                 LfsNative.nativeStop()
             }
@@ -314,6 +318,16 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
                 if (!isFinishing) finish()
             }
         }.start()
+    }
+
+    override fun onSessionClosedExternally() {
+        exiting = true
+        started = false
+        uiHandler.removeCallbacks(hudUpdater)
+        if (LfsNative.listener === this) LfsNative.listener = null
+        runOnUiThread {
+            if (!isFinishing) finish()
+        }
     }
 
     override fun onMessageBox(caption: String, text: String, flags: Int): Int {
@@ -385,20 +399,57 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         super.onResume()
         hideSystemUi()
         updateSensorRegistration()
+        if (!exiting && surfaceValid && LfsNative.nativeIsRunning()) {
+            started = true
+            LfsNative.listener = this
+            if (LfsNative.nativeIsSuspended()) {
+                LfsNative.nativeResume()
+            }
+            if (settings.keepInBackground) {
+                GameSessionService.notifyActive(this)
+            }
+            uiHandler.removeCallbacks(hudUpdater)
+            uiHandler.post(hudUpdater)
+        }
     }
 
     override fun onPause() {
         super.onPause()
         sensorManager?.unregisterListener(this)
+        controlsView.resetAllDrivingInputs()
+        if (!exiting && LfsNative.nativeIsRunning() && settings.keepInBackground && !isFinishing) {
+            uiHandler.removeCallbacks(hudUpdater)
+            LfsNative.nativeSuspend()
+            GameSessionService.notifyPaused(this)
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!exiting && LfsNative.nativeIsRunning() && LfsNative.nativeIsSuspended() &&
+            settings.stopOnLowMemory &&
+            (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        ) {
+            exitToLauncher(null)
+        }
     }
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(hudUpdater)
-        LfsNative.listener = null
-        if (started) {
-            started = false
-            LfsNative.nativeDetachSurface()
-            Thread { LfsNative.nativeStop() }.start()
+        GameSessionService.removeCloseListener(this)
+        if (LfsNative.listener === this) LfsNative.listener = null
+        if (started || LfsNative.nativeIsRunning()) {
+            if (isFinishing || exiting || !settings.keepInBackground) {
+                started = false
+                LfsNative.nativeDetachSurface()
+                GameSessionService.stopService(this)
+                Thread { LfsNative.nativeStop() }.start()
+            } else {
+                // Keep suspended session alive for instant resume when user returns
+                LfsNative.nativeDetachSurface()
+                GameSessionService.notifyPaused(this)
+            }
         }
         super.onDestroy()
     }
@@ -409,7 +460,22 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        if (!started && !exiting) {
+        surfaceValid = true
+        if (exiting) return
+        LfsNative.listener = this
+        if (LfsNative.nativeIsRunning()) {
+            // Re-attach new Surface to preserved EGLContext and resume immediately!
+            started = LfsNative.nativeAttachSurfaceAndResume(holder.surface)
+            if (started) {
+                if (settings.keepInBackground) {
+                    GameSessionService.notifyActive(this)
+                }
+                uiHandler.removeCallbacks(hudUpdater)
+                uiHandler.post(hudUpdater)
+            }
+            return
+        }
+        if (!started) {
             val res = settings.resolution
             val applyProfile = settings.cfgProfileDirty
             started = LfsNative.nativeStart(
@@ -423,21 +489,33 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
                 settings.autoClutch,
                 settings.gearboxMode.id
             )
-            if (started && applyProfile) {
-                settings.cfgProfileDirty = false
+            if (started) {
+                if (applyProfile) settings.cfgProfileDirty = false
+                if (settings.keepInBackground) {
+                    GameSessionService.notifyActive(this)
+                }
+                uiHandler.removeCallbacks(hudUpdater)
+                uiHandler.post(hudUpdater)
             }
-            uiHandler.post(hudUpdater)
         }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceValid = false
         uiHandler.removeCallbacks(hudUpdater)
-        if (started) {
-            started = false
-            LfsNative.nativeDetachSurface()
-            Thread { LfsNative.nativeStop() }.start()
+        if (started || LfsNative.nativeIsRunning()) {
+            if (settings.keepInBackground && !exiting && !isFinishing) {
+                // Suspend CPU/audio/clock and detach EGLSurface while keeping EGLContext & game alive
+                LfsNative.nativeDetachSurface()
+                GameSessionService.notifyPaused(this)
+            } else {
+                started = false
+                LfsNative.nativeDetachSurface()
+                GameSessionService.stopService(this)
+                Thread { LfsNative.nativeStop() }.start()
+            }
         }
     }
 

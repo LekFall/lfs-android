@@ -20,9 +20,8 @@ aaudio_data_callback_result_t AAudioEngine::on_audio_ready(
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
-bool AAudioEngine::start(uint32_t sample_rate, MixCallback cb) {
-    stop();
-    cb_ = std::move(cb);
+bool AAudioEngine::open_and_start_locked() {
+    if (sample_rate_ == 0 || !cb_) return false;
 
     AAudioStreamBuilder* builder = nullptr;
     if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
@@ -32,7 +31,7 @@ bool AAudioEngine::start(uint32_t sample_rate, MixCallback cb) {
 
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
-    AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(sample_rate));
+    AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(sample_rate_));
     AAudioStreamBuilder_setChannelCount(builder, 2);
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
@@ -46,17 +45,16 @@ bool AAudioEngine::start(uint32_t sample_rate, MixCallback cb) {
         return false;
     }
 
-    // Set burst buffer to 2x framesPerBurst for glitch-free low-latency Helio G99 audio
     int32_t burst = AAudioStream_getFramesPerBurst(stream_);
     if (burst > 0) {
         AAudioStream_setBufferSizeInFrames(stream_, burst * 2);
     }
 
-    running_.store(true, std::memory_order_relaxed);
+    running_.store(true, std::memory_order_release);
     res = AAudioStream_requestStart(stream_);
     if (res != AAUDIO_OK) {
         ALOGE("AAudioStream_requestStart failed: %d", res);
-        stop();
+        close_stream_locked();
         return false;
     }
 
@@ -64,13 +62,55 @@ bool AAudioEngine::start(uint32_t sample_rate, MixCallback cb) {
     return true;
 }
 
-void AAudioEngine::stop() {
-    running_.store(false, std::memory_order_relaxed);
+void AAudioEngine::close_stream_locked() {
+    running_.store(false, std::memory_order_release);
     if (stream_) {
         AAudioStream_requestStop(stream_);
         AAudioStream_close(stream_);
         stream_ = nullptr;
     }
+}
+
+bool AAudioEngine::start(uint32_t sample_rate, MixCallback cb) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    close_stream_locked();
+    sample_rate_ = sample_rate;
+    cb_ = std::move(cb);
+    started_ = true;
+    paused_ = false;
+    if (!open_and_start_locked()) {
+        started_ = false;
+        cb_ = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void AAudioEngine::pause() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!started_ || paused_) return;
+    paused_ = true;
+    close_stream_locked();
+    ALOGI("AAudio paused (stream closed for background)");
+}
+
+bool AAudioEngine::resume() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!started_ || !paused_) return true;
+    paused_ = false;
+    if (!open_and_start_locked()) {
+        ALOGE("AAudio resume failed; continuing silently");
+        return false;
+    }
+    return true;
+}
+
+void AAudioEngine::stop() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    started_ = false;
+    paused_ = false;
+    close_stream_locked();
+    cb_ = nullptr;
 }
 
 } // namespace lfs_android

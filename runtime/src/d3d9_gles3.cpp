@@ -1992,7 +1992,13 @@ bool D3d9Backend::init() {
         mem_.write<uint32_t>(caps_va + 92, 4096);
         mem_.write<uint32_t>(caps_va + 100, 4096);
         mem_.write<uint32_t>(caps_va + 104, 4096);
-        mem_.write<uint32_t>(caps_va + 108, static_cast<uint32_t>(std::max(1.0f, max_anisotropy_)));
+        // Before CreateDevice (gl_ready_ == false), max_anisotropy_ has not been queried
+        // from GL yet; advertise 8 so LFS enables anisotropic filtering (apply_samplers
+        // clamps to the real driver GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT at draw time).
+        uint32_t reported_aniso = gl_ready_
+            ? static_cast<uint32_t>(std::max(1.0f, max_anisotropy_))
+            : 8u;
+        mem_.write<uint32_t>(caps_va + 108, reported_aniso);
         mem_.write<uint32_t>(caps_va + 144, 0x03FFFFFF);
         mem_.write<uint32_t>(caps_va + 152, 8);
         mem_.write<uint32_t>(caps_va + 156, 8);
@@ -2049,10 +2055,33 @@ bool D3d9Backend::init() {
             uint32_t w = c.mem.read<uint32_t>(pp + 0);
             uint32_t h = c.mem.read<uint32_t>(pp + 4);
             if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
+                if (w > desktop_w_ || h > desktop_h_) {
+                    std::fprintf(stderr,
+                        "[D3D9] Reset(%ux%u) rejected: exceeds platform surface %ux%u\n",
+                        w, h, desktop_w_, desktop_h_);
+                    c.set_ret(0x8876086Au); // D3DERR_INVALIDCALL
+                    return;
+                }
+                bool resized = (w != backbuffer_w_ || h != backbuffer_h_);
                 backbuffer_w_ = w;
                 backbuffer_h_ = h;
                 vp_w_ = static_cast<int32_t>(w);
                 vp_h_ = static_cast<int32_t>(h);
+                if (auto* bb = get_surface(backbuffer_surf_va_)) {
+                    bb->width = w;
+                    bb->height = h;
+                }
+                if (auto* ds = get_surface(depth_surf_va_)) {
+                    ds->width = w;
+                    ds->height = h;
+                }
+                if (resized && gl_ready_) {
+                    if (win32_.platform().init_gl) {
+                        win32_.platform().init_gl(w, h);
+                    }
+                    glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+                    std::fprintf(stderr, "[D3D9] Reset resized surface to %ux%u\n", w, h);
+                }
             }
         }
         c.set_ret(0);

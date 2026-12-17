@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inst_channel">Установщик LFS</string>
+    <string name="inst_notif_title">Установка Live for Speed</string>
+    <string name="inst_notif_downloading">Загрузка… %1$d%% • %2$s/с</string>
+    <string name="inst_notif_extracting">Распаковка… %1$d%% • %2$d из %3$d файлов</string>
+    <string name="inst_notif_paused">Пауза • %1$d%%</string>
+
+    <string name="btn_download_lfs">СКАЧАТЬ LFS</string>
+    <string name="btn_import_lfs">ИМПОРТ ПАПКИ LFS</string>
+    <string name="btn_import_files">Импорт файлов</string>
+    <string name="inst_pause">Пауза</string>
+    <string name="inst_resume">Продолжить</string>
+    <string name="inst_cancel">Отмена</string>
+    <string name="inst_retry">Повторить</string>
+    <string name="inst_dismiss">OK</string>
+
+    <string name="inst_preparing">Подготовка…</string>
+    <string name="inst_downloading">Загрузка установщика LFS</string>
+    <string name="inst_extracting">Распаковка файлов игры</string>
+    <string name="inst_verifying">Проверка файлов…</string>
+    <string name="inst_paused_download">Загрузка на паузе</string>
+    <string name="inst_paused_extract">Установка на паузе</string>
+    <string name="inst_ready">LFS установлена и готова к запуску</string>
+    <string name="inst_failed">Не удалось установить</string>
+
+    <string name="inst_progress_download">%1$s из %2$s • %3$d%%</string>
+    <string name="inst_speed_eta">%1$s/с • осталось %2$s</string>
+    <string name="inst_speed_only">%1$s/с</string>
+    <string name="inst_retrying">Проблема с соединением, повтор (%1$s)…</string>
+    <string name="inst_progress_extract">%1$d%% • %2$d из %3$d файлов</string>
+    <string name="inst_current_file">%1$s</string>
+    <string name="inst_backup_note">Предыдущая папка LFS сохранена как: %1$s</string>
+
+    <string name="inst_err_space">Недостаточно места. Нужно: %1$s, доступно: %2$s. Освободите место и повторите.</string>
+    <string name="inst_err_network">Ошибка сети. Проверьте подключение и повторите. (%1$s)</string>
+    <string name="inst_err_extract">Не удалось распаковать установщик: %1$s</string>
+    <string name="inst_err_verify">Проверка установленных файлов не пройдена: %1$s</string>
+    <string name="inst_err_storage">Ошибка хранилища: %1$s</string>
+    <string name="inst_err_other">Непредвиденная ошибка: %1$s</string>
+
+    <string name="inst_legal">Скачивает официальный бесплатный установщик LFS (около 520 МБ) напрямую с lfs.net. Live for Speed © Scawen Roberts, Eric Bailey и Victor van Vlaardingen; использование регулируется лицензией LFS. Файлы распаковываются на этом устройстве.</string>
+    <string name="inst_mobile_data_hint">Рекомендуется Wi-Fi: загрузка около 520 МБ, игре нужно около 1,6 ГБ.</string>
+    <string name="inst_notif_permission_hint">Разрешите уведомления, чтобы видеть прогресс загрузки в фоне.</string>
+
+    <string name="bg_channel">Фоновая сессия игры</string>
+    <string name="bg_notif_title">Live for Speed</string>
+    <string name="bg_notif_running">Симуляция активна</string>
+    <string name="bg_notif_paused">На паузе в фоне • Нажмите, чтобы продолжить</string>
+    <string name="bg_action_resume">Продолжить</string>
+    <string name="bg_action_close">Закрыть</string>
+    <string name="btn_resume_race">ПРОДОЛЖИТЬ ИГРУ</string>
+    <string name="btn_close_session">Закрыть сессию</string>
+    <string name="status_paused_bg">●  НА ПАУЗЕ В ФОНЕ</string>
+    <string name="pref_keep_in_bg">Сохранять игру на паузе в фоне (мгновенный возврат)</string>
+    <string name="pref_stop_low_mem">Закрывать автоматически при критической нехватке памяти</string>
+</resources>

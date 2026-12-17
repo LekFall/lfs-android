@@ -1,12 +1,15 @@
 package com.lfsandroid
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
@@ -29,7 +32,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), InstallManager.Listener {
 
     private lateinit var settings: SettingsStore
     private lateinit var hwInfo: DeviceHardwareInfo
@@ -40,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var importProgressBar: ProgressBar
     private lateinit var importProgressText: TextView
     private lateinit var driveCta: TextView
+    private lateinit var closeSessionBtn: TextView
     private lateinit var importBtn: TextView
     private lateinit var exportBtn: TextView
 
@@ -51,6 +55,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileDetailText: TextView
 
     @Volatile private var importing = false
+
+    private lateinit var installBox: LinearLayout
+    private lateinit var installTitle: TextView
+    private lateinit var installBar: ProgressBar
+    private lateinit var installDetail: TextView
+    private lateinit var installFile: TextView
+    private lateinit var installPrimaryBtn: TextView
+    private lateinit var installCancelBtn: TextView
+
+    private val requestNotifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        // Granted or not, the download still runs (the notification is optional).
+        InstallManager.start(this)
+    }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
@@ -114,7 +131,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
         }
         val subBrand = TextView(this).apply {
-            text = "ANDROID ARM64  •  v0.1.0-alpha.8  •  Original 100 Hz Physics"
+            text = "ANDROID ARM64  •  v${BuildConfig.APP_VERSION}  •  Original 100 Hz Physics"
             textSize = 11.5f
             setTextColor(Color.parseColor("#F59E0B"))
         }
@@ -176,6 +193,48 @@ class MainActivity : AppCompatActivity() {
         importProgressBox.addView(importProgressText)
         importProgressBox.addView(importProgressBar)
 
+        // Installer (download -> extract -> verify) progress panel
+        installBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = roundedBg("#0E1520", "#2A3B54", 10)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        installTitle = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(0, 0, 0, dp(6))
+        }
+        installBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            isIndeterminate = false
+        }
+        installDetail = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#9BA8BC"))
+            setPadding(0, dp(6), 0, 0)
+        }
+        installFile = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#64748B"))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        }
+        installPrimaryBtn = makeChip("", "#1A2434", "#2E3F58") { onInstallPrimaryClicked() }
+        installCancelBtn = makeChip(getString(R.string.inst_cancel), "#2A1616", "#6B2B2B") { onInstallCancelClicked() }
+        val installBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        installBtnRow.addView(installPrimaryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        installBtnRow.addView(installCancelBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        installBox.addView(installTitle)
+        installBox.addView(installBar)
+        installBox.addView(installDetail)
+        installBox.addView(installFile)
+        installBox.addView(installBtnRow)
+
         driveCta = TextView(this).apply {
             text = "DRIVE"
             textSize = 17f
@@ -188,12 +247,20 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { onPrimaryCtaClicked() }
         }
 
+        closeSessionBtn = makeChip(getString(R.string.btn_close_session), "#2A1616", "#6B2B2B") {
+            GameSessionService.requestClose(this)
+            thread {
+                runCatching { LfsNative.nativeStop() }
+                runOnUiThread { refreshUi() }
+            }
+        }.apply { visibility = View.GONE }
+
         val utilRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, 0)
         }
-        importBtn = makeChip("Import Files", "#1A2434", "#2E3F58") {
-            if (!importing) pickFolder.launch(null)
+        importBtn = makeChip(getString(R.string.btn_import_files), "#1A2434", "#2E3F58") {
+            if (!importing && !InstallManager.state.active) pickFolder.launch(null)
         }
         exportBtn = makeChip("Export Logs", "#162A27", "#27534B") {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -203,7 +270,7 @@ class MainActivity : AppCompatActivity() {
         utilRow.addView(exportBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         val legalText = TextView(this).apply {
-            text = "Requires legally obtained Live for Speed 0.7G PC files (LFS.exe + data/). No game assets are bundled."
+            text = "Requires Live for Speed 0.7G PC files (LFS.exe + data/): download the official installer in the app or import an existing folder. No game assets are bundled."
             textSize = 10.5f
             setTextColor(Color.parseColor("#64748B"))
             setPadding(0, dp(10), 0, 0)
@@ -211,8 +278,10 @@ class MainActivity : AppCompatActivity() {
 
         leftCard.addView(statusBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         leftCard.addView(statusDetail)
+        leftCard.addView(installBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
         leftCard.addView(importProgressBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
         leftCard.addView(driveCta, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        leftCard.addView(closeSessionBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         leftCard.addView(utilRow)
         leftCard.addView(legalText)
 
@@ -302,9 +371,161 @@ class MainActivity : AppCompatActivity() {
         refreshUi()
     }
 
+    override fun onStart() {
+        super.onStart()
+        InstallManager.addListener(this)
+    }
+
+    override fun onStop() {
+        InstallManager.removeListener(this)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
+        InstallManager.refreshFromDisk(this)
+        renderInstall(InstallManager.state)
         refreshUi()
+    }
+
+    override fun onInstallStateChanged(state: InstallState) {
+        renderInstall(state)
+    }
+
+    private fun fmtDuration(sec: Long): String {
+        if (sec < 0) return "--:--"
+        val h = sec / 3600
+        val m = (sec % 3600) / 60
+        val s = sec % 60
+        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%d:%02d", m, s)
+    }
+
+    private fun renderInstall(st: InstallState) {
+        val show = st.stage != InstallStage.IDLE && st.stage != InstallStage.READY
+        installBox.visibility = if (show) View.VISIBLE else View.GONE
+        installDetail.setTextColor(Color.parseColor("#9BA8BC"))
+        installFile.text = ""
+        installPrimaryBtn.visibility = View.GONE
+        installCancelBtn.visibility = View.VISIBLE
+        fun determinate(frac: Double) {
+            installBar.isIndeterminate = false
+            installBar.progress = (frac * 1000).toInt().coerceIn(0, 1000)
+        }
+        when (st.stage) {
+            InstallStage.PREPARING -> {
+                installTitle.text = getString(R.string.inst_preparing)
+                installBar.isIndeterminate = true
+                installDetail.text = ""
+            }
+            InstallStage.DOWNLOADING -> {
+                installTitle.text = getString(R.string.inst_downloading)
+                if (st.total > 0) determinate(st.done.toDouble() / st.total) else installBar.isIndeterminate = true
+                val sizes = getString(
+                    R.string.inst_progress_download,
+                    Formatter.formatFileSize(this, st.done), Formatter.formatFileSize(this, st.total), st.percent
+                )
+                val speed = if (st.bytesPerSec > 0) {
+                    "\n" + if (st.etaSeconds >= 0) getString(R.string.inst_speed_eta, Formatter.formatFileSize(this, st.bytesPerSec), fmtDuration(st.etaSeconds))
+                    else getString(R.string.inst_speed_only, Formatter.formatFileSize(this, st.bytesPerSec))
+                } else if (st.note.isNotEmpty()) "\n" + getString(R.string.inst_retrying, st.note) else ""
+                installDetail.text = sizes + speed
+                installPrimaryBtn.visibility = View.VISIBLE
+                installPrimaryBtn.text = getString(R.string.inst_pause)
+            }
+            InstallStage.EXTRACTING -> {
+                installTitle.text = getString(R.string.inst_extracting)
+                determinate(if (st.total > 0) st.done.toDouble() / st.total else 0.0)
+                installDetail.text = getString(R.string.inst_progress_extract, st.percent, st.filesDone, st.filesTotal)
+                installFile.text = st.currentFile
+                installPrimaryBtn.visibility = View.VISIBLE
+                installPrimaryBtn.text = getString(R.string.inst_pause)
+            }
+            InstallStage.VERIFYING -> {
+                installTitle.text = getString(R.string.inst_verifying)
+                installBar.isIndeterminate = true
+                installDetail.text = ""
+                installCancelBtn.visibility = View.GONE
+            }
+            InstallStage.PAUSED -> {
+                installTitle.text = getString(
+                    if (st.pausedDuring == InstallStage.EXTRACTING) R.string.inst_paused_extract else R.string.inst_paused_download
+                )
+                determinate(if (st.total > 0) st.done.toDouble() / st.total else 0.0)
+                installDetail.text = if (st.pausedDuring == InstallStage.DOWNLOADING)
+                    getString(R.string.inst_progress_download, Formatter.formatFileSize(this, st.done), Formatter.formatFileSize(this, st.total), st.percent)
+                else ""
+                installPrimaryBtn.visibility = View.VISIBLE
+                installPrimaryBtn.text = getString(R.string.inst_resume)
+            }
+            InstallStage.ERROR -> {
+                installTitle.text = getString(R.string.inst_failed)
+                installBar.isIndeterminate = false
+                installBar.progress = 0
+                installDetail.setTextColor(Color.parseColor("#F87171"))
+                installDetail.text = when (st.error) {
+                    InstallError.NO_SPACE -> getString(R.string.inst_err_space, Formatter.formatFileSize(this, st.needBytes), Formatter.formatFileSize(this, st.freeBytes))
+                    InstallError.NETWORK -> getString(R.string.inst_err_network, st.errorDetail)
+                    InstallError.EXTRACT -> getString(R.string.inst_err_extract, st.errorDetail)
+                    InstallError.VERIFY -> getString(R.string.inst_err_verify, st.errorDetail)
+                    InstallError.STORAGE -> getString(R.string.inst_err_storage, st.errorDetail)
+                    else -> getString(R.string.inst_err_other, st.errorDetail)
+                }
+                installPrimaryBtn.visibility = View.VISIBLE
+                installPrimaryBtn.text = getString(R.string.inst_retry)
+                installCancelBtn.text = getString(R.string.inst_dismiss)
+            }
+            InstallStage.READY -> {
+                val note = st.note
+                InstallManager.dismissError()
+                Toast.makeText(this, getString(R.string.inst_ready), Toast.LENGTH_LONG).show()
+                if (note.isNotEmpty()) Toast.makeText(this, getString(R.string.inst_backup_note, note), Toast.LENGTH_LONG).show()
+            }
+            InstallStage.IDLE -> {}
+        }
+        if (st.stage != InstallStage.ERROR) installCancelBtn.text = getString(R.string.inst_cancel)
+        if (::driveCta.isInitialized) refreshUi()
+    }
+
+    private fun onInstallPrimaryClicked() {
+        val st = InstallManager.state
+        when (st.stage) {
+            InstallStage.DOWNLOADING, InstallStage.EXTRACTING -> InstallManager.pause()
+            InstallStage.PAUSED, InstallStage.ERROR -> startInstall()
+            else -> {}
+        }
+    }
+
+    private fun onInstallCancelClicked() {
+        val st = InstallManager.state
+        if (st.stage == InstallStage.ERROR) {
+            InstallManager.dismissError()
+            InstallManager.refreshFromDisk(this)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setMessage(R.string.inst_cancel)
+            .setPositiveButton(android.R.string.ok) { _, _ -> InstallManager.cancel(this) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun startInstall() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            InstallManager.start(this)
+        }
+    }
+
+    private fun confirmAndDownload() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.btn_download_lfs)
+            .setMessage(getString(R.string.inst_legal) + "\n\n" + getString(R.string.inst_mobile_data_hint))
+            .setPositiveButton(R.string.btn_download_lfs) { _, _ -> startInstall() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun makeSectionLabel(title: String): TextView = TextView(this).apply {
@@ -332,10 +553,20 @@ class MainActivity : AppCompatActivity() {
         if (importing) return
         val dir = File(settings.gameDir)
         if (!isValidLfsDir(dir)) {
-            pickFolder.launch(null)
+            val st = InstallManager.state
+            when {
+                st.active -> {}
+                st.stage == InstallStage.PAUSED || st.stage == InstallStage.ERROR -> startInstall()
+                else -> confirmAndDownload()
+            }
             return
         }
-        startActivity(Intent(this, GameActivity::class.java))
+        val launch = Intent(this, GameActivity::class.java).apply {
+            if (LfsNative.nativeIsRunning()) {
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+        }
+        startActivity(launch)
     }
 
     private fun isValidLfsDir(dir: File): Boolean =
@@ -367,8 +598,18 @@ class MainActivity : AppCompatActivity() {
     private fun refreshUi() {
         val dir = File(settings.gameDir)
         val ready = isValidLfsDir(dir)
+        val sessionRunning = runCatching { LfsNative.nativeIsRunning() }.getOrDefault(false)
 
-        if (ready) {
+        if (ready && sessionRunning) {
+            statusBadge.text = getString(R.string.status_paused_bg)
+            statusBadge.setTextColor(Color.parseColor("#38BDF8"))
+            statusBadge.background = roundedBg("#0C2233", "#38BDF8", 20)
+            statusDetail.text = "${readSavedDriverSummary(dir)}\nSimulation suspended in memory • Instant resume ready"
+            driveCta.text = getString(R.string.btn_resume_race)
+            driveCta.background = roundedBg("#0EA5E9", "#38BDF8", 12)
+            driveCta.setTextColor(Color.parseColor("#04131E"))
+            closeSessionBtn.visibility = View.VISIBLE
+        } else if (ready) {
             statusBadge.text = "●  READY TO RACE"
             statusBadge.setTextColor(Color.parseColor("#4ADE80"))
             statusBadge.background = roundedBg("#0F291A", "#22C55E", 20)
@@ -376,15 +617,21 @@ class MainActivity : AppCompatActivity() {
             driveCta.text = "DRIVE NOW"
             driveCta.background = roundedBg("#22C55E", "#4ADE80", 12)
             driveCta.setTextColor(Color.parseColor("#06130B"))
+            closeSessionBtn.visibility = View.GONE
         } else {
             statusBadge.text = "●  LFS FILES REQUIRED"
             statusBadge.setTextColor(Color.parseColor("#FBBF24"))
             statusBadge.background = roundedBg("#2B1F0B", "#F59E0B", 20)
-            statusDetail.text = "Select your Live for Speed 0.7G folder containing LFS.exe and data/.\nImported files persist across APK updates."
-            driveCta.text = "IMPORT LFS FOLDER"
+            statusDetail.text = "Download the official LFS installer or import your Live for Speed 0.7G folder (LFS.exe + data/).\nInstalled files persist across APK updates."
+            driveCta.text = getString(R.string.btn_download_lfs)
             driveCta.background = roundedBg("#F59E0B", "#FBBF24", 12)
             driveCta.setTextColor(Color.parseColor("#140D02"))
+            closeSessionBtn.visibility = View.GONE
         }
+        importBtn.text = getString(if (ready) R.string.btn_import_files else R.string.btn_import_lfs)
+        val busy = importing || InstallManager.state.active
+        driveCta.alpha = if (busy && !ready) 0.5f else 1.0f
+        importBtn.alpha = if (busy) 0.5f else 1.0f
 
         // Highlight active graphics profile
         for ((i, p) in GraphicsProfile.entries.withIndex()) {
@@ -481,6 +728,8 @@ class MainActivity : AppCompatActivity() {
         addCheck("Auto-switch Menu / Driving controls", settings.autoSwitchHud) { settings.autoSwitchHud = it }
         addCheck("Invert Tilt Steering", settings.tiltInvert) { settings.tiltInvert = it }
         addCheck("Show FPS Counter", settings.showFps) { settings.showFps = it }
+        addCheck(getString(R.string.pref_keep_in_bg), settings.keepInBackground) { settings.keepInBackground = it }
+        addCheck(getString(R.string.pref_stop_low_mem), settings.stopOnLowMemory) { settings.stopOnLowMemory = it }
 
         scroll.addView(box)
         AlertDialog.Builder(this)
@@ -496,7 +745,7 @@ class MainActivity : AppCompatActivity() {
         val cacheFiles = shaderCacheDir.listFiles()?.sortedBy { it.name } ?: emptyList()
         val cacheTotalKb = cacheFiles.sumOf { it.length() } / 1024L
         return buildString {
-            appendLine("=== LFS-Android Diagnostics (v0.1.0-alpha.8) ===")
+            appendLine("=== LFS-Android Diagnostics (v${BuildConfig.APP_VERSION}) ===")
             appendLine("Timestamp: ${Date()}")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
             appendLine("SoC / Hardware: ${hwInfo.socName} / ${Build.BOARD} / ${Build.HARDWARE}")
@@ -505,7 +754,7 @@ class MainActivity : AppCompatActivity() {
             appendLine("Supported ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
             appendLine("Profile: ${settings.graphicsProfile.title} (rec=${hwInfo.recommendedProfile.title}) -> ${settings.resolution.width}x${settings.resolution.height}")
             appendLine("Steering: ${settings.steeringMode.label} (sens=${settings.steerSensitivity}, gamma=${settings.steerGamma}, dz=${settings.tiltDeadzone}, layout=${settings.controlLayout.name})")
-            appendLine("Gearbox: ${settings.gearboxMode.label} | AutoClutch=${settings.autoClutch} | ShowClutch=${settings.showClutch} | AutoHUD=${settings.autoSwitchHud}")
+            appendLine("Gearbox: ${settings.gearboxMode.label} | AutoClutch=${settings.autoClutch} | ShowClutch=${settings.showClutch} | AutoHUD=${settings.autoSwitchHud} | KeepBg=${settings.keepInBackground}")
             appendLine("Game dir: ${settings.gameDir}")
             appendLine("LFS.exe exists: ${File(dir, "LFS.exe").isFile} (size=${File(dir, "LFS.exe").length()})")
             appendLine("data/shaders exists: ${File(dir, "data/shaders").isDirectory}")
@@ -624,7 +873,6 @@ class MainActivity : AppCompatActivity() {
             importing = false
             runOnUiThread {
                 importProgressBox.visibility = View.GONE
-                driveCta.alpha = 1.0f
                 Toast.makeText(this, "Imported $copied LFS files!", Toast.LENGTH_SHORT).show()
                 refreshUi()
             }

@@ -189,7 +189,7 @@ struct CfgFile {
     static bool split_cfg_line(const std::string& line, std::string& key, std::string& val) {
         // Known LFS cfg.txt keys that contain spaces are matched against a prefix list
         static const char* const kPrefixes[] = {
-            "Version", "Welcome U", "Control Mode",
+            "Version", "Welcome U", "Control Mode", "Screen Info",
             "Shadow Mode", "Dynamic Reflections", "Dynamic Lod", "Main LOD", "Dust LOD",
             "Half Tex Res", "Mirror Internal", "Mirror External", "Mirror AA",
             "No Trees", "No Flags", "Filter AF", "Antialiasing", "Sky Res",
@@ -265,6 +265,7 @@ struct CfgFile {
 void apply_profile_keys(CfgFile& cfg, GraphicsProfile prof) {
     switch (prof) {
         case GraphicsProfile::Performance:
+            cfg.set("Screen Info", "0 60 640 480");
             cfg.set("Shadow Mode", "1");
             cfg.set("Dynamic Reflections", "0");
             cfg.set("Dynamic Lod", "0.35");
@@ -281,6 +282,7 @@ void apply_profile_keys(CfgFile& cfg, GraphicsProfile prof) {
             cfg.set("Sky Res", "1");
             break;
         case GraphicsProfile::Balanced:
+            cfg.set("Screen Info", "0 60 854 480");
             cfg.set("Shadow Mode", "2");
             cfg.set("Dynamic Reflections", "8");
             cfg.set("Dynamic Lod", "0.50");
@@ -297,6 +299,7 @@ void apply_profile_keys(CfgFile& cfg, GraphicsProfile prof) {
             cfg.set("Sky Res", "2");
             break;
         case GraphicsProfile::Quality:
+            cfg.set("Screen Info", "0 60 1280 720");
             cfg.set("Shadow Mode", "2");
             cfg.set("Dynamic Reflections", "32");
             cfg.set("Dynamic Lod", "1.00");

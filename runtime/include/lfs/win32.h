@@ -155,8 +155,11 @@ public:
     Win32Handle* get_handle(uint32_t handle);
     bool close_handle(uint32_t handle);
 
-    // Monotonic timer (ms since runtime start)
+    // Monotonic timer (ms since runtime start); freezes while suspended
     uint32_t get_tick_ms() const;
+    uint64_t guest_now_ns() const;
+    void set_clock_paused(bool paused);
+    void set_worker_threads_paused(bool paused);
 
     // Input & message queue (thread-safe, called from Android UI / Linux harness)
     void post_message(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam);
@@ -212,6 +215,9 @@ public:
     uint32_t env_a_addr_ = 0;
     uint32_t env_w_addr_ = 0;
     uint64_t start_time_ns_ = 0;
+    std::atomic<uint64_t> clock_frozen_at_ns_{0};
+    std::atomic<uint64_t> clock_paused_total_ns_{0};
+    std::atomic<bool> workers_paused_{false};
 
     mutable std::mutex mtx_;
     std::string cwd_host_;

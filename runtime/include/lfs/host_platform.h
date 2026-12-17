@@ -10,6 +10,7 @@ namespace lfs {
 struct HostPlatform {
     uint32_t screen_width = 960;
     uint32_t screen_height = 540;
+    bool cap_large_textures = false; // Drop mip 0 on >=2048 DDS textures (saves VRAM on lower profiles)
     std::string game_dir;       // Path containing LFS.exe and data/
     std::string font_path;      // Path to TTF font for GDI32 rasterization
     std::string cache_dir;      // Writable cache directory (shader cache, etc.)

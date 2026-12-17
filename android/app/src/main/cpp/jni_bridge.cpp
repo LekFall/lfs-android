@@ -69,14 +69,93 @@ struct AndroidSession {
 
     std::mutex egl_mtx;
     std::atomic<bool> surface_alive{true};
-    ANativeWindow* window = nullptr;
-    ANativeWindow* egl_window = nullptr; // window the current EGLSurface belongs to
+    ANativeWindow* pending_window = nullptr; // new Surface waiting to be bound on game_thread
+    ANativeWindow* egl_window = nullptr;     // window the active EGLSurface belongs to
     EGLDisplay egl_dpy = EGL_NO_DISPLAY;
+    EGLConfig egl_cfg = nullptr;
     EGLSurface egl_surf = EGL_NO_SURFACE;
     EGLContext egl_ctx = EGL_NO_CONTEXT;
+    std::atomic<bool> egl_context_lost{false};
     uint32_t render_w = 854;
     uint32_t render_h = 480;
     bool egl_initialized = false;
+
+    // Background suspend/resume coordination
+    std::mutex ctrl_mtx;
+    std::condition_variable ctrl_cv;
+    bool suspended = false;
+    bool want_detach_egl = false;
+    bool want_attach_egl = false;
+    bool surface_detached_ack = false;
+    bool in_pause_barrier = false;
+    std::atomic<bool> suspended_atomic{false};
+    std::atomic<uint32_t> resume_epoch{0};
+
+    // Unbinds and destroys ONLY the EGLSurface while preserving EGLContext & all GLES
+    // textures/VBOs/shaders so resuming from background is instant. Caller holds egl_mtx.
+    void detach_egl_surface_locked() {
+        if (egl_dpy != EGL_NO_DISPLAY) {
+            std::lock_guard<std::mutex> glock(g_egl_display_mtx);
+            eglMakeCurrent(egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            if (egl_surf != EGL_NO_SURFACE) {
+                eglDestroySurface(egl_dpy, egl_surf);
+                egl_surf = EGL_NO_SURFACE;
+            }
+        }
+        if (egl_window) {
+            ANativeWindow_release(egl_window);
+            egl_window = nullptr;
+        }
+        LOGI("EGL surface detached (context preserved)");
+        std::fprintf(stderr, "[EGL] Surface detached (context preserved)\n");
+    }
+
+    // Re-creates EGLSurface for pending_window and rebinds the preserved EGLContext.
+    // Caller holds egl_mtx on the EGL (game) thread.
+    bool reattach_egl_surface_locked() {
+        if (!pending_window) {
+            return egl_surf != EGL_NO_SURFACE;
+        }
+        if (!egl_initialized || egl_dpy == EGL_NO_DISPLAY || egl_ctx == EGL_NO_CONTEXT || !egl_cfg) {
+            return init_egl(render_w, render_h);
+        }
+        if (egl_surf != EGL_NO_SURFACE) {
+            detach_egl_surface_locked();
+        }
+        ANativeWindow* win = pending_window;
+        pending_window = nullptr;
+        ANativeWindow_setBuffersGeometry(win, static_cast<int32_t>(render_w), static_cast<int32_t>(render_h), 0);
+
+        EGLSurface surf = EGL_NO_SURFACE;
+        {
+            std::lock_guard<std::mutex> glock(g_egl_display_mtx);
+            surf = eglCreateWindowSurface(egl_dpy, egl_cfg, win, nullptr);
+            if (surf == EGL_NO_SURFACE) {
+                EGLint err = eglGetError();
+                std::fprintf(stderr, "[EGL] reattach eglCreateWindowSurface failed: 0x%x\n", err);
+                LOGE("reattach eglCreateWindowSurface failed: 0x%x", err);
+                ANativeWindow_release(win);
+                return false;
+            }
+            if (!eglMakeCurrent(egl_dpy, surf, surf, egl_ctx)) {
+                EGLint err = eglGetError();
+                std::fprintf(stderr, "[EGL] reattach eglMakeCurrent failed: 0x%x\n", err);
+                LOGE("reattach eglMakeCurrent failed: 0x%x", err);
+                if (err == EGL_CONTEXT_LOST) {
+                    egl_context_lost.store(true, std::memory_order_release);
+                }
+                eglDestroySurface(egl_dpy, surf);
+                ANativeWindow_release(win);
+                return false;
+            }
+            eglSwapInterval(egl_dpy, 1);
+        }
+        egl_surf = surf;
+        egl_window = win;
+        LOGI("EGL surface reattached cleanly (%ux%u, context preserved)", render_w, render_h);
+        std::fprintf(stderr, "[EGL] Surface reattached (%ux%u, context preserved)\n", render_w, render_h);
+        return true;
+    }
 
     // Caller must hold egl_mtx (or own the EGL thread exclusively).
     void destroy_egl_locked() {
@@ -87,34 +166,42 @@ struct AndroidSession {
             if (egl_surf != EGL_NO_SURFACE) eglDestroySurface(egl_dpy, egl_surf);
             eglTerminate(egl_dpy);
             egl_dpy = EGL_NO_DISPLAY;
+            egl_cfg = nullptr;
             egl_surf = EGL_NO_SURFACE;
             egl_ctx = EGL_NO_CONTEXT;
         }
-        egl_window = nullptr;
+        if (egl_window) {
+            ANativeWindow_release(egl_window);
+            egl_window = nullptr;
+        }
+        if (pending_window) {
+            ANativeWindow_release(pending_window);
+            pending_window = nullptr;
+        }
         egl_initialized = false;
     }
 
     bool init_egl(uint32_t w, uint32_t h) {
         if (egl_initialized) {
-            // A new ANativeWindow (Surface recreated) invalidates the old EGLSurface:
-            // recreate the whole EGL surface/context instead of swapping into a stale one.
-            if (egl_window != window) {
-                destroy_egl_locked();
-            } else {
-                if (w != render_w || h != render_h) {
-                    render_w = w;
-                    render_h = h;
-                    if (window) {
-                        ANativeWindow_setBuffersGeometry(window, static_cast<int32_t>(w), static_cast<int32_t>(h), 0);
-                    }
+            render_w = w;
+            render_h = h;
+            if (pending_window) {
+                return reattach_egl_surface_locked();
+            }
+            if (egl_surf != EGL_NO_SURFACE) {
+                if (egl_window) {
+                    ANativeWindow_setBuffersGeometry(egl_window, static_cast<int32_t>(w), static_cast<int32_t>(h), 0);
                 }
                 return true;
             }
+            return false;
         }
-        if (!window) return false;
+        if (!pending_window) return false;
+        ANativeWindow* win = pending_window;
+        pending_window = nullptr;
         render_w = w;
         render_h = h;
-        ANativeWindow_setBuffersGeometry(window, static_cast<int32_t>(w), static_cast<int32_t>(h), 0);
+        ANativeWindow_setBuffersGeometry(win, static_cast<int32_t>(w), static_cast<int32_t>(h), 0);
 
         EGLint maj = 0, min = 0;
         {
@@ -122,11 +209,13 @@ struct AndroidSession {
             egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
             if (egl_dpy == EGL_NO_DISPLAY) {
                 std::fprintf(stderr, "[EGL] eglGetDisplay failed\n");
+                ANativeWindow_release(win);
                 return false;
             }
             if (!eglInitialize(egl_dpy, &maj, &min)) {
                 std::fprintf(stderr, "[EGL] eglInitialize failed: 0x%x\n", eglGetError());
                 egl_dpy = EGL_NO_DISPLAY;
+                ANativeWindow_release(win);
                 return false;
             }
         }
@@ -143,13 +232,16 @@ struct AndroidSession {
         if (!eglChooseConfig(egl_dpy, cfg_attrs, &cfg, 1, &ncfg) || ncfg == 0) {
             std::fprintf(stderr, "[EGL] eglChooseConfig failed: 0x%x\n", eglGetError());
             LOGE("eglChooseConfig failed");
+            ANativeWindow_release(win);
             destroy_egl_locked();
             return false;
         }
-        egl_surf = eglCreateWindowSurface(egl_dpy, cfg, window, nullptr);
+        egl_cfg = cfg;
+        egl_surf = eglCreateWindowSurface(egl_dpy, cfg, win, nullptr);
         if (egl_surf == EGL_NO_SURFACE) {
             std::fprintf(stderr, "[EGL] eglCreateWindowSurface failed: 0x%x\n", eglGetError());
             LOGE("eglCreateWindowSurface failed");
+            ANativeWindow_release(win);
             destroy_egl_locked();
             return false;
         }
@@ -158,12 +250,14 @@ struct AndroidSession {
         if (egl_ctx == EGL_NO_CONTEXT) {
             std::fprintf(stderr, "[EGL] eglCreateContext failed: 0x%x\n", eglGetError());
             LOGE("eglCreateContext failed");
+            ANativeWindow_release(win);
             destroy_egl_locked();
             return false;
         }
         if (!eglMakeCurrent(egl_dpy, egl_surf, egl_surf, egl_ctx)) {
             std::fprintf(stderr, "[EGL] eglMakeCurrent failed: 0x%x\n", eglGetError());
             LOGE("eglMakeCurrent failed");
+            ANativeWindow_release(win);
             destroy_egl_locked();
             return false;
         }
@@ -195,7 +289,7 @@ struct AndroidSession {
         LOGI("EGL %d.%d ready (%dx%d) GL=%s Renderer=%s", maj, min, surf_w, surf_h,
              gl_ver ? gl_ver : "?", gl_ren ? gl_ren : "?");
 
-        egl_window = window;
+        egl_window = win;
         egl_initialized = true;
         return true;
     }
@@ -315,8 +409,19 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                                           jboolean auto_clutch,
                                           jint gearbox_mode) {
     std::lock_guard<std::mutex> lifecycle(g_lifecycle_mtx);
-    if (g_session && g_session->running.load()) {
-        return JNI_FALSE;
+    {
+        std::shared_ptr<AndroidSession> old_sess;
+        {
+            std::lock_guard<std::mutex> lock(g_mtx);
+            if (g_session && g_session->running.load(std::memory_order_acquire)) {
+                return JNI_FALSE;
+            }
+            old_sess = std::exchange(g_session, nullptr);
+        }
+        if (old_sess) {
+            if (old_sess->game_thread.joinable()) old_sess->game_thread.join();
+            if (old_sess->watchdog_thread.joinable()) old_sess->watchdog_thread.join();
+        }
     }
 
     ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
@@ -338,7 +443,7 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
     cfg_opts.enable_outsim = false;
 
     auto sess = std::make_shared<AndroidSession>();
-    sess->window = win;
+    sess->pending_window = win;
     sess->render_w = static_cast<uint32_t>(width > 0 ? width : 854);
     sess->render_h = static_cast<uint32_t>(height > 0 ? height : 480);
     sess->runtime = std::make_unique<lfs::LfsRuntime>();
@@ -361,6 +466,11 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
             if (!raw->running.load(std::memory_order_acquire) ||
                 raw->stop_requested.load(std::memory_order_acquire)) {
                 break;
+            }
+            if (raw->suspended_atomic.load(std::memory_order_acquire)) {
+                raw->stall_seconds.store(0, std::memory_order_relaxed);
+                last_warn_bucket = 0;
+                continue;
             }
             uint64_t now = monotonic_ns();
             uint64_t prev = raw->last_present_ns.load(std::memory_order_relaxed);
@@ -451,6 +561,8 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         lfs::HostPlatform plat;
         plat.screen_width = raw->render_w;
         plat.screen_height = raw->render_h;
+        // Quality (1280x720) loads full 2048px DDS textures; lower profiles cap >=2048px to 1024px to save VRAM.
+        plat.cap_large_textures = (cfg_opts.graphics_profile != lfs::GraphicsProfile::Quality);
         plat.game_dir = game_dir;
         plat.cache_dir = cache_dir;
         plat.font_path = "/system/fonts/Roboto-Regular.ttf";
@@ -462,21 +574,34 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         };
         plat.swap_buffers = [raw]() {
             std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
-            if (raw->surface_alive.load(std::memory_order_acquire) &&
-                raw->egl_dpy != EGL_NO_DISPLAY && raw->egl_surf != EGL_NO_SURFACE) {
-                eglSwapBuffers(raw->egl_dpy, raw->egl_surf);
+            if (raw->surface_alive.load(std::memory_order_acquire)) {
+                if (raw->pending_window) {
+                    raw->reattach_egl_surface_locked();
+                }
+                if (raw->egl_dpy != EGL_NO_DISPLAY && raw->egl_surf != EGL_NO_SURFACE) {
+                    eglSwapBuffers(raw->egl_dpy, raw->egl_surf);
+                }
             }
         };
         auto run_t0 = std::chrono::steady_clock::now();
         auto last_frame_tp = run_t0;
+        uint32_t seen_resume_epoch = 0;
         uint64_t last_thunk_ns = 0;
         uint64_t last_thunks = 0;
         uint32_t frames_3d = 0;
         double prev_wall_ms = 0.0;
 
         plat.on_frame_presented = [raw, &fps_t0, &fps_frames, run_t0, &last_frame_tp,
-                                   &last_thunk_ns, &last_thunks, &frames_3d, &prev_wall_ms](uint32_t total_frames) {
+                                   &seen_resume_epoch, &last_thunk_ns, &last_thunks,
+                                   &frames_3d, &prev_wall_ms](uint32_t total_frames) {
             auto now = std::chrono::steady_clock::now();
+            uint32_t cur_epoch = raw->resume_epoch.load(std::memory_order_acquire);
+            if (cur_epoch != seen_resume_epoch) {
+                seen_resume_epoch = cur_epoch;
+                last_frame_tp = now;
+                fps_t0 = now;
+                fps_frames = 0;
+            }
             double wall_ms = std::chrono::duration<double, std::milli>(now - last_frame_tp).count();
             last_frame_tp = now;
 
@@ -563,8 +688,119 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
             raw->exit_code.store(code, std::memory_order_relaxed);
         };
 
+        auto pause_barrier = [raw]() {
+            LOGI("Entering safe-point suspend barrier");
+            std::fprintf(stderr, "[LIFECYCLE] Entering safe-point suspend barrier\n");
+            std::fflush(stderr);
+
+            if (raw->runtime) raw->runtime->set_clock_paused(true);
+            raw->audio.pause();
+
+            bool detached_now = false;
+            {
+                std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
+                if (!raw->surface_alive.load(std::memory_order_acquire) && raw->egl_surf != EGL_NO_SURFACE) {
+                    raw->detach_egl_surface_locked();
+                    detached_now = true;
+                }
+            }
+            if (detached_now) {
+                std::lock_guard<std::mutex> clk(raw->ctrl_mtx);
+                raw->want_detach_egl = false;
+                raw->surface_detached_ack = true;
+                raw->ctrl_cv.notify_all();
+            }
+
+            for (;;) {
+                bool need_detach = false;
+                bool need_attach = false;
+                bool should_resume = false;
+                bool should_stop = false;
+                {
+                    std::unique_lock<std::mutex> lk(raw->ctrl_mtx);
+                    raw->in_pause_barrier = true;
+                    raw->ctrl_cv.notify_all();
+                    raw->ctrl_cv.wait(lk, [raw]() {
+                        if (raw->stop_requested.load(std::memory_order_acquire)) return true;
+                        if (raw->want_detach_egl) return true;
+                        if (!raw->suspended && raw->surface_alive.load(std::memory_order_acquire)) return true;
+                        return false;
+                    });
+                    should_stop = raw->stop_requested.load(std::memory_order_acquire);
+                    if (raw->want_detach_egl) {
+                        raw->want_detach_egl = false;
+                        need_detach = true;
+                    } else if (!should_stop && !raw->suspended && raw->surface_alive.load(std::memory_order_acquire)) {
+                        need_attach = raw->want_attach_egl;
+                        raw->want_attach_egl = false;
+                        should_resume = true;
+                    }
+                }
+
+                if (should_stop) {
+                    std::lock_guard<std::mutex> lk(raw->ctrl_mtx);
+                    raw->in_pause_barrier = false;
+                    raw->ctrl_cv.notify_all();
+                    return;
+                }
+
+                if (need_detach) {
+                    {
+                        std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
+                        raw->detach_egl_surface_locked();
+                    }
+                    std::lock_guard<std::mutex> lk(raw->ctrl_mtx);
+                    raw->surface_detached_ack = true;
+                    raw->ctrl_cv.notify_all();
+                    continue;
+                }
+
+                if (should_resume) {
+                    bool egl_ok = true;
+                    if (need_attach) {
+                        std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
+                        egl_ok = raw->reattach_egl_surface_locked();
+                    }
+                    if (!egl_ok) {
+                        if (raw->egl_context_lost.load(std::memory_order_acquire)) {
+                            LOGE("EGL context lost while suspended; stopping session cleanly");
+                            std::fprintf(stderr, "[LIFECYCLE] EGL_CONTEXT_LOST on resume -> clean stop\n");
+                            raw->stop_requested.store(true, std::memory_order_release);
+                            if (raw->runtime) raw->runtime->request_stop();
+                            std::lock_guard<std::mutex> lk(raw->ctrl_mtx);
+                            raw->in_pause_barrier = false;
+                            raw->ctrl_cv.notify_all();
+                            return;
+                        }
+                        continue;
+                    }
+
+                    {
+                        std::lock_guard<std::mutex> lk(raw->ctrl_mtx);
+                        if (raw->suspended || raw->want_detach_egl) continue;
+                        raw->in_pause_barrier = false;
+                        raw->ctrl_cv.notify_all();
+                    }
+
+                    raw->resume_epoch.fetch_add(1, std::memory_order_release);
+                    raw->last_present_ns.store(monotonic_ns(), std::memory_order_relaxed);
+                    raw->stall_seconds.store(0, std::memory_order_relaxed);
+                    if (raw->runtime) raw->runtime->set_clock_paused(false);
+                    raw->audio.resume();
+                    LOGI("Resumed from safe-point suspend barrier");
+                    std::fprintf(stderr, "[LIFECYCLE] Resumed from suspend barrier\n");
+                    std::fflush(stderr);
+                    return;
+                }
+            }
+        };
+
         if (raw->runtime->init(plat, "C:\\LFS\\LFS.exe") &&
             raw->runtime->load_game(game_dir + "/LFS.exe")) {
+            raw->runtime->set_pause_barrier(pause_barrier);
+            if (raw->suspended_atomic.load(std::memory_order_acquire)) {
+                raw->runtime->request_pause(true);
+            }
             raw->runtime->run();
         } else {
             exit_reason = "Failed to initialize or load LFS.exe";
@@ -572,6 +808,11 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         }
 
         raw->running.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(raw->ctrl_mtx);
+            raw->surface_detached_ack = true;
+            raw->ctrl_cv.notify_all();
+        }
         raw->wd_cv.notify_all();
         raw->audio.stop();
         raw->runtime->shutdown();
@@ -579,13 +820,6 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         // shared lifecycle locks (try_lock) and must never race with shutdown().
         if (raw->watchdog_thread.joinable()) raw->watchdog_thread.join();
         raw->shutdown_egl();
-        {
-            std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
-            if (raw->window) {
-                ANativeWindow_release(raw->window);
-                raw->window = nullptr;
-            }
-        }
         std::fflush(stderr);
         LOGI("LFS runtime thread exited cleanly (code=%u, frames=%u)",
              raw->exit_code.load(), raw->frames.load());
@@ -602,19 +836,120 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
     return JNI_TRUE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_lfsandroid_LfsNative_nativeIsRunning(JNIEnv*, jclass) {
+    auto sess = acquire_session();
+    return (sess && sess->running.load(std::memory_order_acquire)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lfsandroid_LfsNative_nativeIsSuspended(JNIEnv*, jclass) {
+    auto sess = acquire_session();
+    return (sess && sess->running.load(std::memory_order_acquire) &&
+            sess->suspended_atomic.load(std::memory_order_acquire)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_lfsandroid_LfsNative_nativeSuspend(JNIEnv*, jclass) {
+    // Pause guest CPU, monotonic clock, and AAudio without killing the session or EGL context.
+    auto sess = acquire_session();
+    if (!sess || !sess->running.load(std::memory_order_acquire)) return;
+    {
+        std::lock_guard<std::mutex> lk(sess->ctrl_mtx);
+        sess->suspended = true;
+    }
+    sess->suspended_atomic.store(true, std::memory_order_release);
+    if (sess->runtime) sess->runtime->request_pause(true);
+    sess->audio.pause();
+}
+
+JNIEXPORT void JNICALL
+Java_com_lfsandroid_LfsNative_nativeResume(JNIEnv*, jclass) {
+    // Resume when the existing Surface was never destroyed (e.g., overlay / notification shade).
+    auto sess = acquire_session();
+    if (!sess || !sess->running.load(std::memory_order_acquire)) return;
+    {
+        std::lock_guard<std::mutex> lk(sess->ctrl_mtx);
+        sess->suspended = false;
+    }
+    sess->suspended_atomic.store(false, std::memory_order_release);
+    if (sess->runtime) sess->runtime->request_pause(false);
+    sess->ctrl_cv.notify_all();
+}
+
 JNIEXPORT void JNICALL
 Java_com_lfsandroid_LfsNative_nativeDetachSurface(JNIEnv*, jclass) {
     // Called synchronously from SurfaceHolder.surfaceDestroyed() on UI thread:
-    // prevent any further eglSwapBuffers on the dying ANativeWindow without blocking UI thread on full join!
+    // pauses guest CPU and detaches EGLSurface (preserving EGLContext & all GLES resources!)
+    // without stopping the game session.
     auto sess = acquire_session();
-    if (!sess) return;
+    if (!sess || !sess->running.load(std::memory_order_acquire)) return;
+
+    bool has_active_egl_surf = false;
     {
         std::lock_guard<std::mutex> egl_lk(sess->egl_mtx);
         sess->surface_alive.store(false, std::memory_order_release);
+        if (sess->pending_window) {
+            ANativeWindow_release(sess->pending_window);
+            sess->pending_window = nullptr;
+        }
+        has_active_egl_surf = (sess->egl_surf != EGL_NO_SURFACE);
     }
-    sess->stop_requested.store(true, std::memory_order_release);
-    sess->wd_cv.notify_all();
-    if (sess->runtime) sess->runtime->request_stop();
+
+    {
+        std::lock_guard<std::mutex> lk(sess->ctrl_mtx);
+        sess->suspended = true;
+        sess->want_attach_egl = false;
+        sess->want_detach_egl = has_active_egl_surf;
+        sess->surface_detached_ack = !has_active_egl_surf;
+    }
+    sess->suspended_atomic.store(true, std::memory_order_release);
+    if (sess->runtime) sess->runtime->request_pause(true);
+    sess->audio.pause();
+    sess->ctrl_cv.notify_all();
+
+    if (has_active_egl_surf) {
+        // Wait briefly (bounded, well below ANR threshold) for game_thread to unbind & destroy
+        // the dying EGLSurface before SurfaceHolder.surfaceDestroyed() returns.
+        if (sess->runtime) sess->runtime->wait_until_paused(350);
+        std::unique_lock<std::mutex> lk(sess->ctrl_mtx);
+        sess->ctrl_cv.wait_for(lk, std::chrono::milliseconds(350), [&]() {
+            return sess->surface_detached_ack ||
+                   !sess->running.load(std::memory_order_acquire) ||
+                   sess->stop_requested.load(std::memory_order_acquire);
+        });
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lfsandroid_LfsNative_nativeAttachSurfaceAndResume(JNIEnv* env, jclass, jobject surface) {
+    auto sess = acquire_session();
+    if (!sess || !sess->running.load(std::memory_order_acquire)) return JNI_FALSE;
+    ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
+    if (!win) {
+        LOGE("nativeAttachSurfaceAndResume: ANativeWindow_fromSurface failed");
+        return JNI_FALSE;
+    }
+
+    {
+        std::lock_guard<std::mutex> egl_lk(sess->egl_mtx);
+        if (sess->pending_window) {
+            ANativeWindow_release(sess->pending_window);
+        }
+        sess->pending_window = win;
+        sess->surface_alive.store(true, std::memory_order_release);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(sess->ctrl_mtx);
+        sess->want_detach_egl = false;
+        sess->want_attach_egl = true;
+        sess->suspended = false;
+    }
+    sess->suspended_atomic.store(false, std::memory_order_release);
+    if (sess->runtime) sess->runtime->request_pause(false);
+    sess->ctrl_cv.notify_all();
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL
@@ -633,6 +968,14 @@ Java_com_lfsandroid_LfsNative_nativeStop(JNIEnv*, jclass) {
             sess->surface_alive.store(false, std::memory_order_release);
         }
         sess->stop_requested.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(sess->ctrl_mtx);
+            sess->suspended = false;
+            sess->want_detach_egl = false;
+            sess->want_attach_egl = false;
+        }
+        sess->suspended_atomic.store(false, std::memory_order_release);
+        sess->ctrl_cv.notify_all();
         sess->wd_cv.notify_all();
         if (sess->runtime) sess->runtime->request_stop();
         if (sess->game_thread.joinable()) sess->game_thread.join();

@@ -121,17 +121,16 @@ void decode_dxt5_alpha_block(const uint8_t* blk, uint8_t rgba[16][4]) {
     }
 }
 
-bool should_cap_large_dds() {
-#ifdef __ANDROID__
-    return true;
-#else
-    static int cached = -1;
-    if (cached < 0) {
+bool should_cap_large_dds(bool platform_cap) {
+    static int env_override = -2;
+    if (env_override == -2) {
         const char* env = std::getenv("LFS_CAP_TEX_1024");
-        cached = (env && env[0] == '1') ? 1 : 0;
+        if (env && env[0] == '1') env_override = 1;
+        else if (env && env[0] == '0') env_override = 0;
+        else env_override = -1;
     }
-    return cached != 0;
-#endif
+    if (env_override >= 0) return env_override != 0;
+    return platform_cap;
 }
 
 struct DecodedImage {
@@ -143,7 +142,7 @@ struct DecodedImage {
     std::vector<DecodedMipLevel> mips;
 };
 
-bool decode_dds_mips(const uint8_t* data, size_t size, DecodedImage& out) {
+bool decode_dds_mips(const uint8_t* data, size_t size, DecodedImage& out, bool cap_large_dds) {
     if (size < 128 || std::memcmp(data, "DDS ", 4) != 0) return false;
 
     auto rd32 = [&](size_t off) -> uint32_t {
@@ -210,7 +209,7 @@ bool decode_dds_mips(const uint8_t* data, size_t size, DecodedImage& out) {
         // On Android (or LFS_CAP_TEX_1024=1), start >=2048x2048 DDS textures at mip 1 (1024x1024)
         // to cut VRAM footprint & load time by 4x (8x combined with RGB565 on opaque DXT1!).
         size_t start_mip = 0;
-        if (should_cap_large_dds() && (w0 >= 2048 || h0 >= 2048) && raw_mips.size() >= 2) {
+        if (should_cap_large_dds(cap_large_dds) && (w0 >= 2048 || h0 >= 2048) && raw_mips.size() >= 2) {
             start_mip = 1;
         }
 
@@ -351,9 +350,9 @@ bool decode_dds_mips(const uint8_t* data, size_t size, DecodedImage& out) {
     return !out.mips.empty();
 }
 
-bool decode_image_bytes(const uint8_t* data, size_t size, DecodedImage& out) {
+bool decode_image_bytes(const uint8_t* data, size_t size, DecodedImage& out, bool cap_large_dds) {
     if (size >= 128 && std::memcmp(data, "DDS ", 4) == 0) {
-        return decode_dds_mips(data, size, out);
+        return decode_dds_mips(data, size, out, cap_large_dds);
     }
     int w = 0, h = 0, comp = 0;
     stbi_uc* img = stbi_load_from_memory(data, static_cast<int>(size), &w, &h, &comp, 4);
@@ -493,7 +492,7 @@ void D3d9Backend::register_d3dx9() {
     auto create_tex_from_bytes = [this](ThunkCall& c, const uint8_t* data, size_t len,
                                         uint32_t p_src_info_va, uint32_t pp_tex_va, uint32_t usage) {
         DecodedImage img;
-        if (!decode_image_bytes(data, len, img)) {
+        if (!decode_image_bytes(data, len, img, win32_.platform().cap_large_textures)) {
             c.set_ret(0x88760B59u); // D3DXERR_INVALIDDATA
             return;
         }
