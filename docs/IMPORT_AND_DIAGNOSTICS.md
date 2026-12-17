@@ -70,6 +70,8 @@ The archive contains:
 - `crash_java_*.txt` / `crash_native_*.txt`: Persistent uncaught Java exception and native signal backtraces (if any occurred).
 - `logcat_lfs.txt`: App-scoped `logcat` tail.
 
+> **Privacy:** Diagnostic archives may contain unfiltered `cfg.txt`, `deb.log`, device details, network addresses, and crash traces. Inspect the archive and remove personal information, credentials, or other sensitive material before sharing it publicly. Do not post an unreviewed archive in a public GitHub issue.
+
 Optional ADB log capture:
 ```bash
 adb logcat -s LFS-JNI:V LFS-AAudio:V LfsInstaller:V AndroidRuntime:E libc:F
