@@ -205,4 +205,10 @@ CarTelemetry LfsRuntime::car_telemetry() const {
     return win32_->get_car_telemetry();
 }
 
+void LfsRuntime::dump_net_diagnostics() {
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !win32_) return;
+    win32_->dump_wsa_diagnostics();
+}
+
 } // namespace lfs

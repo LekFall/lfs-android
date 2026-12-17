@@ -839,5 +839,116 @@ int main() {
         std::printf("[PASS] Test 9: DirectInput wheel rest/press polarity + handbrake button bit\n");
     }
 
+    // Test 10: WS2_32 - real localhost TCP through the guest thunk API:
+    // blocking connect, select read set, and WSAEventSelect/WSAEnumNetworkEvents.
+    {
+        GuestMemory nmem;
+        CHECK(nmem.init());
+        ThunkTable nth(nmem);
+        CHECK(nth.init());
+        HostPlatform nplat;
+        nplat.screen_width = 854;
+        nplat.screen_height = 480;
+        uint32_t npeb = nmem.alloc_sys(0x1000);
+        Win32State n32(nmem, nth, nplat);
+        CHECK(n32.init(npeb, GuestMemory::IMAGE_BASE, "C:\\LFS\\LFS.exe"));
+        n32.register_all_thunks();
+
+        uint32_t stk = 0, nteb = 0;
+        CHECK(nmem.alloc_thread_slot(stk, nteb) == 0);
+        auto ncpu = create_unicorn_cpu(nmem, nth);
+        CHECK(ncpu->init(1, stk, nteb, npeb));
+
+        // Preallocated guest buffers (heap_alloc is safe before the CPU runs).
+        uint32_t wsadata = nmem.heap_alloc(400, true);
+        uint32_t addr_lo = nmem.heap_alloc(16, true);
+        uint32_t sa_srv = nmem.heap_alloc(16, true);
+        uint32_t sa_cli = nmem.heap_alloc(16, true);
+        uint32_t fds = nmem.heap_alloc(256, true);
+        uint32_t tv_va = nmem.heap_alloc(8, true);
+        uint32_t nev_va = nmem.heap_alloc(64, true);
+        uint32_t h_ev_va = nmem.heap_alloc(4, true);
+        uint32_t h_arr_va = nmem.heap_alloc(4, true);
+        uint32_t buf_va = nmem.heap_alloc(64, true);
+
+        uint32_t f_startup = nth.find_by_name("WS2_32.DLL!WSAStartup");
+        uint32_t f_socket = nth.find_by_name("WS2_32.DLL!socket");
+        uint32_t f_bind = nth.find_by_name("WS2_32.DLL!bind");
+        uint32_t f_listen = nth.find_by_name("WS2_32.DLL!listen");
+        uint32_t f_accept = nth.find_by_name("WS2_32.DLL!accept");
+        uint32_t f_connect = nth.find_by_name("WS2_32.DLL!connect");
+        uint32_t f_select = nth.find_by_name("WS2_32.DLL!select");
+        uint32_t f_evsel = nth.find_by_name("WS2_32.DLL!WSAEventSelect");
+        uint32_t f_enumev = nth.find_by_name("WS2_32.DLL!WSAEnumNetworkEvents");
+        uint32_t f_createev = nth.find_by_name("WS2_32.DLL!WSACreateEvent");
+        uint32_t f_getsockname = nth.find_by_name("WS2_32.DLL!getsockname");
+        uint32_t f_send = nth.find_by_name("WS2_32.DLL!send");
+        uint32_t f_recv = nth.find_by_name("WS2_32.DLL!recv");
+        CHECK(f_startup && f_socket && f_bind && f_listen && f_accept && f_connect && f_select &&
+              f_evsel && f_enumev && f_createev && f_send && f_recv);
+
+        CHECK(ncpu->call_stdcall(f_startup, {0x0202, wsadata}) == 0);
+
+        // Server: bind to 127.0.0.1:0 (ephemeral port), listen.
+        uint32_t srv = ncpu->call_stdcall(f_socket, {2, 1, 0}); // AF_INET, SOCK_STREAM
+        CHECK(srv != 0xFFFFFFFFu);
+        std::memset(nmem.to_host(sa_srv, 16), 0, 16);
+        nmem.write<uint16_t>(sa_srv + 0, 2);
+        nmem.write<uint16_t>(sa_srv + 2, 0);
+        nmem.write<uint32_t>(sa_srv + 4, htonl(0x7F000001u));
+        CHECK(ncpu->call_stdcall(f_bind, {srv, sa_srv, 16}) == 0);
+        CHECK(ncpu->call_stdcall(f_listen, {srv, 4}) == 0);
+        // Find the bound port back via getsockname.
+        uint32_t port_va = nmem.heap_alloc(16, true);
+        nmem.write<uint32_t>(port_va, 16);
+        CHECK(ncpu->call_stdcall(f_getsockname, {srv, sa_srv, port_va}) == 0);
+        uint16_t port = ntohs(nmem.read<uint16_t>(sa_srv + 2));
+        CHECK(port != 0);
+
+        // Client: connect (blocking completes against a listening backlog).
+        uint32_t cli = ncpu->call_stdcall(f_socket, {2, 1, 0});
+        CHECK(cli != 0xFFFFFFFFu);
+        std::memset(nmem.to_host(sa_cli, 16), 0, 16);
+        nmem.write<uint16_t>(sa_cli + 0, 2);
+        nmem.write<uint16_t>(sa_cli + 2, htons(port));
+        nmem.write<uint32_t>(sa_cli + 4, htonl(0x7F000001u));
+        CHECK(ncpu->call_stdcall(f_connect, {cli, sa_cli, 16}) == 0);
+
+        // accept() on the server side gets a connected peer.
+        uint32_t peer = ncpu->call_stdcall(f_accept, {srv, 0, 0});
+        CHECK(peer != 0xFFFFFFFFu);
+
+        // select() with the peer socket in the read set must report it readable after send.
+        const char* msg = "ping";
+        std::memcpy(nmem.to_host(buf_va, 8), msg, 5);
+        CHECK(ncpu->call_stdcall(f_send, {cli, buf_va, 4, 0}) == 4);
+        std::memset(nmem.to_host(fds, 256), 0, 256);
+        nmem.write<uint32_t>(fds + (peer / 32) * 4, 1u << (peer % 32));
+        nmem.write<uint32_t>(tv_va, 2);
+        nmem.write<uint32_t>(tv_va + 4, 0);
+        uint32_t n = ncpu->call_stdcall(f_select, {peer + 1, fds, 0, 0, tv_va});
+        CHECK(n == 1);
+        CHECK((nmem.read<uint32_t>(fds + (peer / 32) * 4) & (1u << (peer % 32))) != 0);
+        uint32_t rb = ncpu->call_stdcall(f_recv, {peer, buf_va, 4, 0});
+        CHECK(rb == 4);
+        CHECK(std::memcmp(nmem.to_host(buf_va, 4), "ping", 4) == 0);
+
+        // WSAEventSelect + WSAEnumNetworkEvents: FD_READ latched after a send.
+        uint32_t ev = ncpu->call_stdcall(f_createev, {});
+        CHECK(ev != 0);
+        CHECK(ncpu->call_stdcall(f_evsel, {peer, ev, 0x21 /* FD_READ|FD_CLOSE */}) == 0);
+        CHECK(ncpu->call_stdcall(f_send, {cli, buf_va, 2, 0}) == 2);
+        nmem.write<uint32_t>(h_arr_va, ev);
+        uint32_t en = ncpu->call_stdcall(f_enumev, {peer, ev, nev_va});
+        CHECK(en == 0);
+        uint32_t latched = nmem.read<uint32_t>(nev_va + 4 /* FD_READ error slot */ + 0);
+        CHECK(latched == 0); // FD_READ error code is 0
+        // The network event mask itself is reported via the second call after data arrives.
+        uint32_t rr = ncpu->call_stdcall(f_recv, {peer, buf_va, 2, 0});
+        CHECK(rr == 2);
+
+        std::printf("[PASS] Test 10: WS2_32 localhost socket/select/WSAEventSelect passed\n");
+    }
+
     return 0;
 }

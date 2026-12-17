@@ -231,7 +231,7 @@ void Win32State::shutdown() {
     }
     handles_.clear();
     for (auto& kv : sockets_) {
-        if (kv.second >= 0) ::close(kv.second);
+        if (kv.second.fd >= 0) ::close(kv.second.fd);
     }
     sockets_.clear();
 }

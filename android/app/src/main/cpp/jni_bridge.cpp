@@ -485,6 +485,14 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
             raw->stall_seconds.store(0, std::memory_order_relaxed);
             ++fps_frames;
 
+            // Periodic network diagnostics (counters/peers only, no payloads/credentials).
+            static uint64_t last_net_dump_ns = 0;
+            uint64_t now_net = monotonic_ns();
+            if (now_net - last_net_dump_ns >= 30'000'000'000ull) {
+                last_net_dump_ns = now_net;
+                if (raw->runtime) raw->runtime->dump_net_diagnostics();
+            }
+
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_t0).count();
             if (ms >= 500) {
                 raw->fps.store(static_cast<float>(fps_frames) * 1000.0f / static_cast<float>(ms),

@@ -53,6 +53,8 @@ public:
     bool is_driving_active() const;
     bool cursor_visible() const;
     CarTelemetry car_telemetry() const;
+    // Prints Winsock counters/peers/recent events (never payloads or credentials).
+    void dump_net_diagnostics();
 
 private:
     // Shared/exclusive: telemetry/input callers take shared (they only read the

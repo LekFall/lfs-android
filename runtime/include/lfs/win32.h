@@ -269,11 +269,35 @@ public:
     void* stb_font_info_ = nullptr; // stbtt_fontinfo*
 
     // Winsock sockets (guest SOCKET -> host fd)
-    std::unordered_map<uint32_t, int> sockets_;
+    struct WsaSocket {
+        int fd = -1;
+        uint32_t event_handle = 0;   // WSAEventSelect event object (guest HANDLE)
+        long network_events = 0;     // latched FD_* mask (FD_READ..FD_CLOSE)
+        int64_t connect_started_ms = -1; // non-blocking connect in progress
+        bool connected = false;
+    };
+    std::unordered_map<uint32_t, WsaSocket> sockets_;
     uint32_t next_socket_ = 0x400;
     int last_wsa_error_ = 0;
     uint32_t hostent_buf_addr_ = 0;
     uint32_t inet_ntoa_buf_addr_ = 0;
+
+    // Winsock diagnostics (no payloads, no credentials): counters + peer list
+    struct WsaDiag {
+        std::atomic<uint64_t> dns_calls{0}, dns_fail{0};
+        std::atomic<uint64_t> connect_calls{0}, connect_fail{0}, connect_pending{0};
+        std::atomic<uint64_t> send_calls{0}, send_fail{0}, recv_calls{0}, recv_fail{0};
+        std::atomic<uint64_t> select_calls{0}, event_select_calls{0}, enum_events_calls{0};
+        std::atomic<uint64_t> bytes_sent{0}, bytes_recv{0};
+        std::atomic<int> last_error{0};
+    } wsa_diag_;
+    struct WsaPeerLog { uint32_t ip_be; uint16_t port; };
+    mutable std::mutex wsa_log_mtx_;
+    std::vector<WsaPeerLog> wsa_peers_; // distinct peers seen, capped
+    std::string wsa_log_;              // recent network events (no payloads/credentials)
+    void wsa_log_peer(uint32_t ip_be, uint16_t port);
+    void wsa_log_event(const char* fmt, ...);
+    void dump_wsa_diagnostics();
 };
 
 } // namespace lfs
