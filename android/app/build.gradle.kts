@@ -12,8 +12,10 @@ android {
         applicationId = "com.lfsandroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.1.0-alpha.6"
+        versionCode = 7
+        versionName = "0.1.0-alpha.7"
+
+        buildConfigField("String", "APP_VERSION", "\"0.1.0-alpha.7\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -47,6 +49,10 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     externalNativeBuild {

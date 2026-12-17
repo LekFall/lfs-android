@@ -67,14 +67,18 @@ bool LfsRuntime::run() {
 }
 
 void LfsRuntime::request_stop() {
-    std::lock_guard<std::mutex> lock(lifecycle_mtx_);
+    // Non-blocking: if shutdown() already owns the lifecycle lock, stopping is
+    // already under way (and taking the lock could deadlock with a host thread
+    // that shutdown() is joining).
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock()) return;
     if (win32_) win32_->post_quit();
     if (main_cpu_) main_cpu_->request_stop(0);
 }
 
 void LfsRuntime::shutdown() {
+    std::lock_guard<std::shared_timed_mutex> lock(lifecycle_mtx_);
     initialized_.store(false, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(lifecycle_mtx_);
     if (main_cpu_) main_cpu_->request_stop(0);
     if (dsound8_) dsound8_->shutdown();
     if (win32_) win32_->shutdown();
@@ -89,87 +93,115 @@ void LfsRuntime::shutdown() {
 }
 
 void LfsRuntime::update_input_state(const InputState& state) {
-    if (!initialized_.load(std::memory_order_acquire)) return;
-    if (win32_) win32_->update_input_state(state);
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !initialized_.load(std::memory_order_acquire) || !win32_) return;
+    win32_->update_input_state(state);
 }
 
 void LfsRuntime::post_key_event(uint8_t vk, bool down, uint32_t char_code) {
-    if (!initialized_.load(std::memory_order_acquire)) return;
-    if (win32_) win32_->post_key_event(vk, down, char_code);
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !initialized_.load(std::memory_order_acquire) || !win32_) return;
+    win32_->post_key_event(vk, down, char_code);
 }
 
 void LfsRuntime::post_mouse_move(int32_t x, int32_t y) {
-    if (!initialized_.load(std::memory_order_acquire)) return;
-    if (win32_) win32_->post_mouse_move(x, y);
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !initialized_.load(std::memory_order_acquire) || !win32_) return;
+    win32_->post_mouse_move(x, y);
 }
 
 void LfsRuntime::post_mouse_button(int button, bool down, int32_t x, int32_t y) {
-    if (!initialized_.load(std::memory_order_acquire)) return;
-    if (win32_) win32_->post_mouse_button(button, down, x, y);
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !initialized_.load(std::memory_order_acquire) || !win32_) return;
+    win32_->post_mouse_button(button, down, x, y);
 }
 
 void LfsRuntime::mix_audio(int16_t* out_stereo, size_t frame_count) {
-    if (!initialized_.load(std::memory_order_acquire)) {
-        std::memset(out_stereo, 0, frame_count * 2 * sizeof(int16_t));
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (lock.owns_lock() && initialized_.load(std::memory_order_acquire) && dsound8_) {
+        dsound8_->mix_audio(out_stereo, frame_count);
         return;
     }
-    if (dsound8_) dsound8_->mix_audio(out_stereo, frame_count);
+    std::memset(out_stereo, 0, frame_count * 2 * sizeof(int16_t));
 }
 
 uint32_t LfsRuntime::frames_presented() const {
-    return (initialized_.load(std::memory_order_acquire) && d3d9_) ? d3d9_->frames_presented() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !d3d9_) return 0;
+    return d3d9_->frames_presented();
 }
 
 uint64_t LfsRuntime::shader_draws() const {
-    return (initialized_.load(std::memory_order_acquire) && d3d9_) ? d3d9_->shader_draws() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !d3d9_) return 0;
+    return d3d9_->shader_draws();
 }
 
 uint64_t LfsRuntime::thunk_calls() const {
-    return (initialized_.load(std::memory_order_acquire) && main_cpu_) ? main_cpu_->thunk_call_count() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !main_cpu_) return 0;
+    return main_cpu_->thunk_call_count();
 }
 
 uint64_t LfsRuntime::thunk_time_ns() const {
-    return (initialized_.load(std::memory_order_acquire) && main_cpu_) ? main_cpu_->thunk_time_ns() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !main_cpu_) return 0;
+    return main_cpu_->thunk_time_ns();
 }
 
 std::string LfsRuntime::last_thunk_name() const {
-    if (!initialized_.load(std::memory_order_acquire) || !main_cpu_ || !thunks_) return "<none>";
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !main_cpu_ || !thunks_) return "<none>";
     uint32_t id = main_cpu_->last_thunk_id();
     const ThunkEntry* e = thunks_->get_by_id(id);
     return e ? e->name : "<unknown>";
 }
 
 uint32_t LfsRuntime::cur_frame_draws() const {
-    return (initialized_.load(std::memory_order_acquire) && d3d9_) ? d3d9_->cur_frame_draws() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !d3d9_) return 0;
+    return d3d9_->cur_frame_draws();
 }
 
 uint32_t LfsRuntime::last_vs_id() const {
-    return (initialized_.load(std::memory_order_acquire) && d3d9_) ? d3d9_->last_vs_id() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !d3d9_) return 0;
+    return d3d9_->last_vs_id();
 }
 
 uint32_t LfsRuntime::last_ps_id() const {
-    return (initialized_.load(std::memory_order_acquire) && d3d9_) ? d3d9_->last_ps_id() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !d3d9_) return 0;
+    return d3d9_->last_ps_id();
 }
 
 uint64_t LfsRuntime::tex_vram_bytes() const {
-    return (initialized_.load(std::memory_order_acquire) && d3d9_) ? d3d9_->tex_vram_bytes() : 0;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !d3d9_) return 0;
+    return d3d9_->tex_vram_bytes();
 }
 
 D3d9FrameStats LfsRuntime::last_frame_stats() const {
-    if (!initialized_.load(std::memory_order_acquire) || !d3d9_) return {};
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !d3d9_) return {};
     return d3d9_->last_frame_stats();
 }
 
 bool LfsRuntime::is_driving_active() const {
-    return (initialized_.load(std::memory_order_acquire) && win32_) ? win32_->is_driving_active() : false;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !win32_) return false;
+    return win32_->is_driving_active();
 }
 
 bool LfsRuntime::cursor_visible() const {
-    return (initialized_.load(std::memory_order_acquire) && win32_) ? win32_->cursor_visible() : true;
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !win32_) return true;
+    return win32_->cursor_visible();
 }
 
 CarTelemetry LfsRuntime::car_telemetry() const {
-    if (!initialized_.load(std::memory_order_acquire) || !win32_) return {};
+    std::shared_lock<std::shared_timed_mutex> lock(lifecycle_mtx_, std::try_to_lock);
+    if (!lock.owns_lock() || !win32_) return {};
     return win32_->get_car_telemetry();
 }
 

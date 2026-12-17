@@ -1,4 +1,5 @@
 #include "android_audio_aaudio.h"
+#include "crash_handler.h"
 #include "lfs/config_migrator.h"
 #include "lfs/runtime.h"
 
@@ -25,6 +26,10 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LFS-JNI", __VA_ARGS__)
 
 namespace {
+
+// Serializes EGL display operations across sessions (init vs terminate).
+// EGLDisplay is process-global.
+std::mutex g_egl_display_mtx;
 
 JavaVM* g_jvm = nullptr;
 jclass g_lfs_native_cls = nullptr;
@@ -65,6 +70,7 @@ struct AndroidSession {
     std::mutex egl_mtx;
     std::atomic<bool> surface_alive{true};
     ANativeWindow* window = nullptr;
+    ANativeWindow* egl_window = nullptr; // window the current EGLSurface belongs to
     EGLDisplay egl_dpy = EGL_NO_DISPLAY;
     EGLSurface egl_surf = EGL_NO_SURFACE;
     EGLContext egl_ctx = EGL_NO_CONTEXT;
@@ -72,31 +78,57 @@ struct AndroidSession {
     uint32_t render_h = 480;
     bool egl_initialized = false;
 
+    // Caller must hold egl_mtx (or own the EGL thread exclusively).
+    void destroy_egl_locked() {
+        if (egl_dpy != EGL_NO_DISPLAY) {
+            std::lock_guard<std::mutex> glock(g_egl_display_mtx);
+            eglMakeCurrent(egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            if (egl_ctx != EGL_NO_CONTEXT) eglDestroyContext(egl_dpy, egl_ctx);
+            if (egl_surf != EGL_NO_SURFACE) eglDestroySurface(egl_dpy, egl_surf);
+            eglTerminate(egl_dpy);
+            egl_dpy = EGL_NO_DISPLAY;
+            egl_surf = EGL_NO_SURFACE;
+            egl_ctx = EGL_NO_CONTEXT;
+        }
+        egl_window = nullptr;
+        egl_initialized = false;
+    }
+
     bool init_egl(uint32_t w, uint32_t h) {
         if (egl_initialized) {
-            if (w != render_w || h != render_h) {
-                render_w = w;
-                render_h = h;
-                if (window) {
-                    ANativeWindow_setBuffersGeometry(window, static_cast<int32_t>(w), static_cast<int32_t>(h), 0);
+            // A new ANativeWindow (Surface recreated) invalidates the old EGLSurface:
+            // recreate the whole EGL surface/context instead of swapping into a stale one.
+            if (egl_window != window) {
+                destroy_egl_locked();
+            } else {
+                if (w != render_w || h != render_h) {
+                    render_w = w;
+                    render_h = h;
+                    if (window) {
+                        ANativeWindow_setBuffersGeometry(window, static_cast<int32_t>(w), static_cast<int32_t>(h), 0);
+                    }
                 }
+                return true;
             }
-            return true;
         }
         if (!window) return false;
         render_w = w;
         render_h = h;
         ANativeWindow_setBuffersGeometry(window, static_cast<int32_t>(w), static_cast<int32_t>(h), 0);
 
-        egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-        if (egl_dpy == EGL_NO_DISPLAY) {
-            std::fprintf(stderr, "[EGL] eglGetDisplay failed\n");
-            return false;
-        }
         EGLint maj = 0, min = 0;
-        if (!eglInitialize(egl_dpy, &maj, &min)) {
-            std::fprintf(stderr, "[EGL] eglInitialize failed: 0x%x\n", eglGetError());
-            return false;
+        {
+            std::lock_guard<std::mutex> glock(g_egl_display_mtx);
+            egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+            if (egl_dpy == EGL_NO_DISPLAY) {
+                std::fprintf(stderr, "[EGL] eglGetDisplay failed\n");
+                return false;
+            }
+            if (!eglInitialize(egl_dpy, &maj, &min)) {
+                std::fprintf(stderr, "[EGL] eglInitialize failed: 0x%x\n", eglGetError());
+                egl_dpy = EGL_NO_DISPLAY;
+                return false;
+            }
         }
 
         const EGLint cfg_attrs[] = {
@@ -111,12 +143,14 @@ struct AndroidSession {
         if (!eglChooseConfig(egl_dpy, cfg_attrs, &cfg, 1, &ncfg) || ncfg == 0) {
             std::fprintf(stderr, "[EGL] eglChooseConfig failed: 0x%x\n", eglGetError());
             LOGE("eglChooseConfig failed");
+            destroy_egl_locked();
             return false;
         }
         egl_surf = eglCreateWindowSurface(egl_dpy, cfg, window, nullptr);
         if (egl_surf == EGL_NO_SURFACE) {
             std::fprintf(stderr, "[EGL] eglCreateWindowSurface failed: 0x%x\n", eglGetError());
             LOGE("eglCreateWindowSurface failed");
+            destroy_egl_locked();
             return false;
         }
         const EGLint ctx_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
@@ -124,11 +158,13 @@ struct AndroidSession {
         if (egl_ctx == EGL_NO_CONTEXT) {
             std::fprintf(stderr, "[EGL] eglCreateContext failed: 0x%x\n", eglGetError());
             LOGE("eglCreateContext failed");
+            destroy_egl_locked();
             return false;
         }
         if (!eglMakeCurrent(egl_dpy, egl_surf, egl_surf, egl_ctx)) {
             std::fprintf(stderr, "[EGL] eglMakeCurrent failed: 0x%x\n", eglGetError());
             LOGE("eglMakeCurrent failed");
+            destroy_egl_locked();
             return false;
         }
         eglSwapInterval(egl_dpy, 1);
@@ -159,22 +195,14 @@ struct AndroidSession {
         LOGI("EGL %d.%d ready (%dx%d) GL=%s Renderer=%s", maj, min, surf_w, surf_h,
              gl_ver ? gl_ver : "?", gl_ren ? gl_ren : "?");
 
+        egl_window = window;
         egl_initialized = true;
         return true;
     }
 
     void shutdown_egl() {
         std::lock_guard<std::mutex> lock(egl_mtx);
-        if (egl_dpy != EGL_NO_DISPLAY) {
-            eglMakeCurrent(egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (egl_ctx != EGL_NO_CONTEXT) eglDestroyContext(egl_dpy, egl_ctx);
-            if (egl_surf != EGL_NO_SURFACE) eglDestroySurface(egl_dpy, egl_surf);
-            eglTerminate(egl_dpy);
-            egl_dpy = EGL_NO_DISPLAY;
-            egl_surf = EGL_NO_SURFACE;
-            egl_ctx = EGL_NO_CONTEXT;
-        }
-        egl_initialized = false;
+        destroy_egl_locked();
     }
 };
 
@@ -209,8 +237,18 @@ int read_big_core_mhz() {
     return -1;
 }
 
+// g_mtx only guards the g_session pointer itself: UI-thread callers copy the
+// shared_ptr and release the lock immediately, so they never wait for teardown.
 std::mutex g_mtx;
-std::unique_ptr<AndroidSession> g_session;
+std::shared_ptr<AndroidSession> g_session;
+// Serializes start/stop for their whole duration (including thread joins).
+// Never taken from the UI hot path, so a slow teardown cannot ANR the UI.
+std::mutex g_lifecycle_mtx;
+
+std::shared_ptr<AndroidSession> acquire_session() {
+    std::lock_guard<std::mutex> lock(g_mtx);
+    return g_session;
+}
 
 std::string jstr_to_cpp(JNIEnv* env, jstring s) {
     if (!s) return {};
@@ -276,7 +314,7 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                                           jboolean apply_graphics_profile,
                                           jboolean auto_clutch,
                                           jint gearbox_mode) {
-    std::lock_guard<std::mutex> lock(g_mtx);
+    std::lock_guard<std::mutex> lifecycle(g_lifecycle_mtx);
     if (g_session && g_session->running.load()) {
         return JNI_FALSE;
     }
@@ -299,7 +337,7 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
     cfg_opts.enable_outgauge = true;
     cfg_opts.enable_outsim = false;
 
-    auto sess = std::make_unique<AndroidSession>();
+    auto sess = std::make_shared<AndroidSession>();
     sess->window = win;
     sess->render_w = static_cast<uint32_t>(width > 0 ? width : 854);
     sess->render_h = static_cast<uint32_t>(height > 0 ? height : 480);
@@ -307,7 +345,8 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
     sess->running.store(true);
     sess->last_present_ns.store(monotonic_ns(), std::memory_order_relaxed);
 
-    AndroidSession* raw = sess.get();
+    std::shared_ptr<AndroidSession> owner = sess; // keeps thread state alive past nativeStop
+    AndroidSession* raw = owner.get();
 
     // Lightweight watchdog thread (1s tick; warns every 3s if no frame presented for >=3s)
     sess->watchdog_thread = std::thread([raw]() {
@@ -371,7 +410,7 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         if (log_fp) {
             std::setvbuf(stderr, nullptr, _IOLBF, 0);
         }
-        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.6) ===\n");
+        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.7) ===\n");
         std::fprintf(stderr, "GameDir: %s\nCacheDir: %s\nRequested Resolution: %ux%u | Profile: %d | AutoClutch: %d | Gearbox: %d\n",
                      game_dir.c_str(), cache_dir.c_str(), raw->render_w, raw->render_h,
                      static_cast<int>(cfg_opts.graphics_profile),
@@ -513,6 +552,9 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         raw->wd_cv.notify_all();
         raw->audio.stop();
         raw->runtime->shutdown();
+        // Join the watchdog only after the runtime is gone: the watchdog takes
+        // shared lifecycle locks (try_lock) and must never race with shutdown().
+        if (raw->watchdog_thread.joinable()) raw->watchdog_thread.join();
         raw->shutdown_egl();
         {
             std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
@@ -530,7 +572,10 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         }
     });
 
-    g_session = std::move(sess);
+    {
+        std::lock_guard<std::mutex> lock(g_mtx);
+        g_session = owner;
+    }
     return JNI_TRUE;
 }
 
@@ -538,23 +583,26 @@ JNIEXPORT void JNICALL
 Java_com_lfsandroid_LfsNative_nativeDetachSurface(JNIEnv*, jclass) {
     // Called synchronously from SurfaceHolder.surfaceDestroyed() on UI thread:
     // prevent any further eglSwapBuffers on the dying ANativeWindow without blocking UI thread on full join!
-    std::lock_guard<std::mutex> lock(g_mtx);
-    if (!g_session) return;
+    auto sess = acquire_session();
+    if (!sess) return;
     {
-        std::lock_guard<std::mutex> egl_lk(g_session->egl_mtx);
-        g_session->surface_alive.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> egl_lk(sess->egl_mtx);
+        sess->surface_alive.store(false, std::memory_order_release);
     }
-    g_session->stop_requested.store(true, std::memory_order_release);
-    g_session->wd_cv.notify_all();
-    if (g_session->runtime) g_session->runtime->request_stop();
+    sess->stop_requested.store(true, std::memory_order_release);
+    sess->wd_cv.notify_all();
+    if (sess->runtime) sess->runtime->request_stop();
 }
 
 JNIEXPORT void JNICALL
 Java_com_lfsandroid_LfsNative_nativeStop(JNIEnv*, jclass) {
-    std::unique_ptr<AndroidSession> sess;
+    // Serialize with nativeStart for the whole teardown (joins included). The UI
+    // thread never waits here: input/telemetry calls only hold g_mtx briefly.
+    std::lock_guard<std::mutex> lifecycle(g_lifecycle_mtx);
+    std::shared_ptr<AndroidSession> sess;
     {
         std::lock_guard<std::mutex> lock(g_mtx);
-        sess = std::move(g_session);
+        sess = std::exchange(g_session, nullptr);
     }
     if (sess) {
         {
@@ -565,6 +613,8 @@ Java_com_lfsandroid_LfsNative_nativeStop(JNIEnv*, jclass) {
         sess->wd_cv.notify_all();
         if (sess->runtime) sess->runtime->request_stop();
         if (sess->game_thread.joinable()) sess->game_thread.join();
+        // The game thread joins the watchdog before runtime shutdown; join here
+        // only as a fallback for sessions whose game thread never started.
         if (sess->watchdog_thread.joinable()) sess->watchdog_thread.join();
     }
 }
@@ -574,8 +624,8 @@ Java_com_lfsandroid_LfsNative_nativeUpdateControls(JNIEnv*, jclass,
                                                    jfloat steer, jfloat throttle,
                                                    jfloat brake, jfloat clutch,
                                                    jfloat handbrake, jint buttons) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    if (!g_session || !g_session->runtime) return;
+    auto sess = acquire_session();
+    if (!sess || !sess->runtime) return;
     lfs::InputState st;
     st.steer = steer;
     st.throttle = throttle;
@@ -583,72 +633,78 @@ Java_com_lfsandroid_LfsNative_nativeUpdateControls(JNIEnv*, jclass,
     st.clutch = clutch;
     st.handbrake = handbrake;
     st.buttons = static_cast<uint32_t>(buttons);
-    g_session->runtime->update_input_state(st);
+    sess->runtime->update_input_state(st);
 }
 
 JNIEXPORT void JNICALL
 Java_com_lfsandroid_LfsNative_nativeMouseEvent(JNIEnv*, jclass,
                                                jint action, jint x, jint y, jint button) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    if (!g_session || !g_session->runtime) return;
-    if (action == 0) g_session->runtime->post_mouse_button(button, true, x, y);
-    else if (action == 1) g_session->runtime->post_mouse_button(button, false, x, y);
-    else g_session->runtime->post_mouse_move(x, y);
+    auto sess = acquire_session();
+    if (!sess || !sess->runtime) return;
+    if (action == 0) sess->runtime->post_mouse_button(button, true, x, y);
+    else if (action == 1) sess->runtime->post_mouse_button(button, false, x, y);
+    else sess->runtime->post_mouse_move(x, y);
 }
 
 JNIEXPORT void JNICALL
 Java_com_lfsandroid_LfsNative_nativeKeyEvent(JNIEnv*, jclass,
                                              jint vk, jboolean down, jint char_code) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    if (!g_session || !g_session->runtime) return;
-    g_session->runtime->post_key_event(static_cast<uint8_t>(vk & 0xFF),
-                                       down == JNI_TRUE,
-                                       static_cast<uint32_t>(char_code));
+    auto sess = acquire_session();
+    if (!sess || !sess->runtime) return;
+    sess->runtime->post_key_event(static_cast<uint8_t>(vk & 0xFF),
+                                  down == JNI_TRUE,
+                                  static_cast<uint32_t>(char_code));
 }
 
 JNIEXPORT jfloat JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetFps(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    return g_session ? g_session->fps.load(std::memory_order_relaxed) : 0.0f;
+    auto sess = acquire_session();
+    return sess ? sess->fps.load(std::memory_order_relaxed) : 0.0f;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetFrames(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    return g_session ? static_cast<jint>(g_session->frames.load(std::memory_order_relaxed)) : 0;
+    auto sess = acquire_session();
+    return sess ? static_cast<jint>(sess->frames.load(std::memory_order_relaxed)) : 0;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetStallSeconds(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    return g_session ? static_cast<jint>(g_session->stall_seconds.load(std::memory_order_relaxed)) : 0;
+    auto sess = acquire_session();
+    return sess ? static_cast<jint>(sess->stall_seconds.load(std::memory_order_relaxed)) : 0;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetPhase(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    return g_session ? static_cast<jint>(g_session->phase.load(std::memory_order_relaxed)) : 0;
+    auto sess = acquire_session();
+    return sess ? static_cast<jint>(sess->phase.load(std::memory_order_relaxed)) : 0;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_lfsandroid_LfsNative_nativeIsDrivingMode(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    if (!g_session || !g_session->runtime) return JNI_FALSE;
-    return g_session->runtime->is_driving_active() ? JNI_TRUE : JNI_FALSE;
+    auto sess = acquire_session();
+    if (!sess || !sess->runtime) return JNI_FALSE;
+    return sess->runtime->is_driving_active() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jfloat JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetSpeedKmh(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    if (!g_session || !g_session->runtime) return 0.0f;
-    return g_session->runtime->car_telemetry().speed_ms * 3.6f;
+    auto sess = acquire_session();
+    if (!sess || !sess->runtime) return 0.0f;
+    return sess->runtime->car_telemetry().speed_ms * 3.6f;
+}
+
+JNIEXPORT void JNICALL
+Java_com_lfsandroid_LfsNative_nativeInstallCrashHandler(JNIEnv* env, jclass, jstring j_dir) {
+    std::string dir = jstr_to_cpp(env, j_dir);
+    if (!dir.empty()) lfs_android::install_crash_handler(dir);
 }
 
 JNIEXPORT jint JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetGear(JNIEnv*, jclass) {
-    std::lock_guard<std::mutex> lock(g_mtx);
-    if (!g_session || !g_session->runtime) return 1;
-    return static_cast<jint>(g_session->runtime->car_telemetry().gear);
+    auto sess = acquire_session();
+    if (!sess || !sess->runtime) return 1;
+    return static_cast<jint>(sess->runtime->car_telemetry().gear);
 }
 
 } // extern "C"

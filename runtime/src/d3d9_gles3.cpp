@@ -1567,6 +1567,15 @@ bool D3d9Backend::init() {
     add_mode(960, 540);
     add_mode(1024, 576);
     add_mode(1280, 720);
+    // Never advertise a mode larger than the resolution the user/platform
+    // requested: LFS persists its last mode in cfg.txt and would otherwise
+    // re-select e.g. 854x480 even when the user picked Performance 640x480.
+    adapter_modes_.erase(
+        std::remove_if(adapter_modes_.begin(), adapter_modes_.end(),
+                       [&](const DisplayMode& m) {
+                           return m.width > desktop_w_ || m.height > desktop_h_;
+                       }),
+        adapter_modes_.end());
 
     std::fprintf(stderr, "[D3D9] Virtual adapter 0 ready: desktop=%ux%u@60Hz X8R8G8B8, %zu modes enumerated\n",
                  desktop_w_, desktop_h_, adapter_modes_.size());
@@ -2770,6 +2779,16 @@ bool D3d9Backend::init() {
                 uint32_t w = c.mem.read<uint32_t>(pp_va + 0);
                 uint32_t h = c.mem.read<uint32_t>(pp_va + 4);
                 if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
+                    // Refuse to upscale past the surface the platform actually gave
+                    // us (EGL surface = requested desktop). LFS then falls back to
+                    // the desktop mode it just queried via GetAdapterDisplayMode.
+                    if (w > desktop_w_ || h > desktop_h_) {
+                        std::fprintf(stderr,
+                            "[D3D9] CreateDevice(%ux%u) rejected: exceeds platform surface %ux%u\n",
+                            w, h, desktop_w_, desktop_h_);
+                        c.set_ret(0x8876086Au); // D3DERR_INVALIDCALL
+                        return;
+                    }
                     backbuffer_w_ = w;
                     backbuffer_h_ = h;
                     vp_w_ = static_cast<int32_t>(w);

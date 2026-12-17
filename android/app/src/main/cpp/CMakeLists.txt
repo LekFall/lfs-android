@@ -26,6 +26,7 @@ target_link_libraries(lfs_core PUBLIC unicorn_static unicorn_x86 unicorn_common)
 add_library(lfs_runtime SHARED
     jni_bridge.cpp
     android_audio_aaudio.cpp
+    crash_handler.cpp
 )
 
 target_include_directories(lfs_runtime PRIVATE

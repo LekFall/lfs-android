@@ -76,7 +76,8 @@ static bool test_d3d9_api_contracts(uint32_t req_w, uint32_t req_h, uint32_t exp
         return false;
     }
 
-    // 4. Every EnumAdapterModes entry must be >= 640x480, and out-of-range must fail
+    // 4. Every EnumAdapterModes entry must be >= 640x480, never exceed the
+    //    requested/platform desktop size, and out-of-range must fail
     bool found_desktop = false;
     for (uint32_t i = 0; i < cnt_x8; ++i) {
         if (vcall(7, {p_d3d, 0, 22, i, mode_va}) != 0) return false;
@@ -84,11 +85,32 @@ static bool test_d3d9_api_contracts(uint32_t req_w, uint32_t req_h, uint32_t exp
         uint32_t mh = mem.read<uint32_t>(mode_va + 4);
         uint32_t mf = mem.read<uint32_t>(mode_va + 12);
         if (mw < 640 || mh < 480 || mf != 22) return false;
+        if (mw > exp_w || mh > exp_h) {
+            std::fprintf(stderr, "[FAIL] Enumerated mode %ux%u exceeds requested desktop %ux%u\n",
+                         mw, mh, exp_w, exp_h);
+            return false;
+        }
         if (mw == exp_w && mh == exp_h) found_desktop = true;
     }
     if (!found_desktop) return false;
     if (vcall(7, {p_d3d, 0, 22, cnt_x8, mode_va}) == 0) return false; // out of range must fail
     if (vcall(7, {p_d3d, 0, 24, 0, mode_va}) == 0) return false;      // unsupported format must fail
+
+    // 4b. CreateDevice must reject a backbuffer larger than the platform surface
+    //     (regression: LFS's persisted cfg mode 854x480 overriding Performance 640x480)
+    {
+        uint32_t pp_va = mem.heap_alloc(64, true);
+        memset(mem.to_host(pp_va, 64), 0, 64);
+        mem.write<uint32_t>(pp_va + 0, exp_w + 200);
+        mem.write<uint32_t>(pp_va + 4, exp_h + 200);
+        uint32_t out_va = mem.heap_alloc(8, true);
+        uint32_t hr = vcall(16, {p_d3d, 0, 1, 0x10010, 0, pp_va, out_va});
+        if (hr == 0) {
+            std::fprintf(stderr, "[FAIL] CreateDevice accepted oversized backbuffer %ux%u on %ux%u surface\n",
+                         exp_w + 200, exp_h + 200, exp_w, exp_h);
+            return false;
+        }
+    }
 
     // 5. CheckDeviceType: valid vs unsupported formats
     if (vcall(9, {p_d3d, 0, 1, 22, 22, 1}) != 0) return false; // X8R8G8B8 OK

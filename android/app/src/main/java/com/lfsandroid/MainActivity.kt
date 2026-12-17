@@ -76,6 +76,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashDiagnostics.install(this)
+        runCatching { LfsNative.nativeInstallCrashHandler(CrashDiagnostics.dir().absolutePath) }
         settings = SettingsStore(this)
         hwInfo = DeviceProfileDetector.detect(this)
         settings.ensureAutoConfigured(hwInfo)
@@ -112,7 +114,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
         }
         val subBrand = TextView(this).apply {
-            text = "ANDROID ARM64  •  v0.1.0-alpha.6  •  Original 100 Hz Physics"
+            text = "ANDROID ARM64  •  v0.1.0-alpha.7  •  Original 100 Hz Physics"
             textSize = 11.5f
             setTextColor(Color.parseColor("#F59E0B"))
         }
@@ -494,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         val cacheFiles = shaderCacheDir.listFiles()?.sortedBy { it.name } ?: emptyList()
         val cacheTotalKb = cacheFiles.sumOf { it.length() } / 1024L
         return buildString {
-            appendLine("=== LFS-Android Diagnostics (v0.1.0-alpha.6) ===")
+            appendLine("=== LFS-Android Diagnostics (v0.1.0-alpha.7) ===")
             appendLine("Timestamp: ${Date()}")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
             appendLine("SoC / Hardware: ${hwInfo.socName} / ${Build.BOARD} / ${Build.HARDWARE}")
@@ -508,6 +510,7 @@ class MainActivity : AppCompatActivity() {
             appendLine("LFS.exe exists: ${File(dir, "LFS.exe").isFile} (size=${File(dir, "LFS.exe").length()})")
             appendLine("data/shaders exists: ${File(dir, "data/shaders").isDirectory}")
             appendLine("Shader binary cache: ${cacheFiles.size} files, ${cacheTotalKb} KB")
+            appendLine("Crash diagnostics: ${CrashDiagnostics.summary()}")
         }
     }
 
@@ -536,6 +539,11 @@ class MainActivity : AppCompatActivity() {
                         addFile("deb.log", File(gameDir, "deb.log"))
                         addFile("cfg.txt", File(gameDir, "cfg.txt"))
                         addFile("LFS_Android_Touch_Wheel.con", File(gameDir, "data/misc/LFS_Android_Touch_Wheel.con"))
+
+                        // Persisted crash diagnostics (Java/Kotlin, native, ANR, abnormal deaths)
+                        for (f in CrashDiagnostics.filesForExport()) {
+                            addFile("crash_diagnostics/${f.name}", f)
+                        }
 
                         val pid = android.os.Process.myPid()
                         val logcatOut = try {

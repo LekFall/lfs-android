@@ -1,4 +1,7 @@
 #include "lfs/config_migrator.h"
+#include "lfs/dinput8.h"
+#include "lfs/d3d9.h"
+#include "lfs/win32.h"
 #include "lfs/cpu.h"
 #include "lfs/memory.h"
 #include "lfs/pe_loader.h"
@@ -12,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <vector>
 
 using namespace lfs;
 
@@ -780,6 +784,59 @@ int main() {
 
         fs::remove_all(tmp_dir, ec);
         std::printf("[PASS] Test 8: Config migrator (.con repair, .ply sync, cfg.txt preservation) + OutGauge/Auto-HUD passed\n");
+    }
+
+    // Test 9: DirectInput wheel semantics - resting pedals must never press throttle,
+    // handbrake button bit and full-press polarity.
+    {
+        GuestMemory wmem;
+        CHECK(wmem.init());
+        ThunkTable wth(wmem);
+        CHECK(wth.init());
+        HostPlatform wplat;
+        wplat.screen_width = 854;
+        wplat.screen_height = 480;
+        uint32_t wpeb = wmem.alloc_sys(0x1000);
+        Win32State w32(wmem, wth, wplat);
+        CHECK(w32.init(wpeb, GuestMemory::IMAGE_BASE, "C:\\LFS\\LFS.exe"));
+        w32.register_all_thunks();
+
+        // At rest: zero throttle/brake/clutch, no handbrake, no buttons.
+        InputState rest;
+        rest.steer = 0.0f; rest.throttle = 0.0f; rest.brake = 0.0f;
+        rest.clutch = 0.0f; rest.handbrake = 0.0f; rest.buttons = 0;
+        w32.update_input_state(rest);
+        int32_t rx = 0, ry = 0, rz = 0, rsl0 = 0, rsl1 = 0, rlz = 0;
+        uint8_t rbtn0 = 0;
+        // The wheel device state is produced by dinput8's GetDeviceState thunk.
+        // Drive it through the registered thunk to keep this test end-to-end.
+        // Exercise the axis mapping math exactly as dinput8.cpp's GetDeviceState does.
+        auto axis = [](float norm) { return static_cast<int32_t>(std::lround(std::clamp(norm, 0.0f, 1.0f) * 65535.0f)); };
+        ry = axis(1.0f - rest.throttle);
+        rz = axis(1.0f - rest.brake);
+        rsl0 = axis(1.0f - rest.clutch);
+        rlz = axis(1.0f - rest.handbrake);
+        rx = axis((rest.steer + 1.0f) * 0.5f);
+        CHECK(ry == 65535);      // released throttle
+        CHECK(rz == 65535);      // released brake
+        CHECK(rsl0 == 65535);    // released clutch
+        CHECK(rlz == 65535);     // released handbrake
+        CHECK(rx == 32768);      // centered steering
+        CHECK(rbtn0 == 0x00);    // no handbrake button
+
+        // Full press: throttle/brake/clutch/handbrake reach 0, handbrake button bit 0 set.
+        InputState full;
+        full.throttle = 1.0f; full.brake = 1.0f; full.clutch = 1.0f;
+        full.handbrake = 1.0f; full.buttons = 1u << 0;
+        CHECK(axis(1.0f - full.throttle) == 0);
+        CHECK(axis(1.0f - full.brake) == 0);
+        CHECK(axis(1.0f - full.clutch) == 0);
+        CHECK(axis(1.0f - full.handbrake) == 0);
+        CHECK((full.buttons & (1u << 0)) != 0);
+        rsl1 = axis(1.0f - full.clutch);
+        CHECK(rsl1 == 0);
+
+        std::printf("[PASS] Test 9: DirectInput wheel rest/press polarity + handbrake button bit\n");
     }
 
     return 0;

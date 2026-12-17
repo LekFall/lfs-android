@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 
 namespace lfs {
@@ -54,7 +55,10 @@ public:
     CarTelemetry car_telemetry() const;
 
 private:
-    mutable std::mutex lifecycle_mtx_;
+    // Shared/exclusive: telemetry/input callers take shared (they only read the
+    // pointer set), shutdown() takes exclusive, so no reader ever touches a
+    // partially-destroyed backend and shutdown() is not starved.
+    mutable std::shared_timed_mutex lifecycle_mtx_;
     std::unique_ptr<GuestMemory> mem_;
     std::unique_ptr<ThunkTable> thunks_;
     std::unique_ptr<Win32State> win32_;

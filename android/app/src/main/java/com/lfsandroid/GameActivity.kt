@@ -339,9 +339,17 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
                     builder.setPositiveButton("OK") { _, _ -> result.set(1); latch.countDown() }
                 }
             }
+            builder.setOnDismissListener { latch.countDown() }
             builder.show()
         }
-        try { latch.await() } catch (_: InterruptedException) {}
+        // Never let the native game thread hang forever (nativeStop would then
+        // block on join). Wake up on exit, timeout, or dialog dismissal.
+        val deadline = System.currentTimeMillis() + 30_000L
+        try {
+            while (!latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (exiting || isFinishing || System.currentTimeMillis() > deadline) break
+            }
+        } catch (_: InterruptedException) {}
         return result.get()
     }
 

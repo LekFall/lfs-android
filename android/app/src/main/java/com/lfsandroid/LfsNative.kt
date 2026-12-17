@@ -68,4 +68,8 @@ object LfsNative {
     external fun nativeGetSpeedKmh(): Float
 
     external fun nativeGetGear(): Int
+
+    // Installs SIGSEGV/SIGABRT/SIGBUS/SIGFPE/SIGILL + std::terminate handlers that
+    // persist a native backtrace to <dir>/crash_native_*.txt before the app dies.
+    external fun nativeInstallCrashHandler(dir: String)
 }
