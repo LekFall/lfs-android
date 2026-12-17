@@ -18,6 +18,7 @@ add_library(lfs_core STATIC
     src/d3dx9.cpp
     src/dinput8.cpp
     src/dsound8.cpp
+    src/config_migrator.cpp
     src/runtime.cpp
 )
 

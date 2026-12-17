@@ -1,6 +1,13 @@
 # HANDOFF.md — Live for Speed 0.7G Native Android ARM64 Port (`lfs-android`)
 
-Updated: 2026-12-17 11:30 +07 (`v0.1.0-alpha.5`)
+Updated: 2026-12-17 12:16 +07 (`v0.1.0-alpha.6`)
+
+> **`v0.1.0-alpha.6` Summary (Out-of-the-box Experience)**:
+> - Real Helio G99 `alpha.5` log confirmed ARM64 Flat Arena + Inline FP64 JIT working (`base=0x7addec7000`, `f=1` boot `665.2 ms`, `mhz=1500`, `40` cached shaders).
+> - Fixed `dinput8.cpp` `GUID_RzAxis` (`0xE5 -> 0xE3`) + inverted pedal polarity (`1.0f - val`, resting `65535`, matching LFS default `invert=1`) so clean installs auto-configure Steer/Throttle/Brake/Clutch/Handbrake/Paddles with zero manual calibration and zero self-pressing gas/stuck clutch.
+> - Added non-destructive `runtime/src/config_migrator.cpp` (repairs legacy `alpha.1..5` `.con` without wiping user data, syncs `Auto Clutch=ON` & `Auto/Manual` gearbox in `.ply`, applies `Performance/Balanced/Quality` graphics profiles, enables loopback `OutGauge`).
+> - Added zero-overhead `OutGauge`/`OutSim` decoding + `ShowCursor` auto Menu↔Driving HUD switching, modern minimalist LFS-styled launcher (`MainActivity.kt`, `DeviceProfile.kt`), real SAF import progress, loading banner, edge-to-edge fullscreen, smooth delta Touch Wheel, orientation-safe smoothed Tilt steering, multitouch, and customizable sensitivity/layout.
+> - Verified via `test_core` 8/8 (flat & SoftMMU), `test_shaders` 38/38, `test_d3d9_modes`, and full 8-step clean-config driving test on unmodified `LFS.exe` (`0 → 87.14 km/h`, `>330 m` `OutSim` coordinate movement, `N→1→2`, turning, brake/handbrake to `0.00 km/h`, `ESC` `drv=1→0`, zero perf regression vs `alpha.5`).
 
 ---
 

@@ -168,6 +168,13 @@ public:
     void update_input_state(const InputState& st);
     InputState get_input_state() const;
 
+    // Live driving state & passive OutGauge/OutSim telemetry
+    bool cursor_visible() const { return cursor_visible_.load(std::memory_order_relaxed); }
+    void notify_frame_presented(uint32_t frame) { cur_frame_.store(frame, std::memory_order_relaxed); }
+    bool is_driving_active() const;
+    CarTelemetry get_car_telemetry() const;
+    bool consume_telemetry_udp(uint32_t ip_be, uint16_t port_host, const void* buf, size_t len);
+
     uint32_t main_hwnd() const { return main_hwnd_; }
     uint32_t peb_base() const { return peb_base_; }
     uint32_t image_base() const { return image_base_; }
@@ -241,10 +248,18 @@ public:
     std::deque<Win32Msg> msg_queue_;
     std::string clipboard_text_;
     int cursor_show_count_ = 0;
+    std::atomic<bool> cursor_visible_{true};
 
     // Input state
     mutable std::mutex input_mtx_;
     InputState input_;
+
+    // Passive OutGauge / OutSim telemetry (thread-safe)
+    mutable std::mutex telem_mtx_;
+    CarTelemetry car_telem_;
+    std::atomic<uint32_t> cur_frame_{0};
+    uint32_t og_last_frame_ = 0;
+    std::unordered_map<uint32_t, std::pair<uint32_t, uint16_t>> socket_peers_; // guest SOCKET -> (ip_be, port_host)
 
     // GDI objects + TrueType font data
     uint32_t next_gdi_ = 0x00200000;

@@ -30,7 +30,11 @@ object LfsNative {
         gameDir: String,
         cacheDir: String,
         width: Int,
-        height: Int
+        height: Int,
+        graphicsProfile: Int,
+        applyGraphicsProfile: Boolean,
+        autoClutch: Boolean,
+        gearboxMode: Int
     ): Boolean
 
     external fun nativeDetachSurface()
@@ -56,4 +60,12 @@ object LfsNative {
     external fun nativeGetFrames(): Int
 
     external fun nativeGetStallSeconds(): Int
+
+    external fun nativeGetPhase(): Int
+
+    external fun nativeIsDrivingMode(): Boolean
+
+    external fun nativeGetSpeedKmh(): Float
+
+    external fun nativeGetGear(): Int
 }

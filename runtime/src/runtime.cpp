@@ -160,4 +160,17 @@ D3d9FrameStats LfsRuntime::last_frame_stats() const {
     return d3d9_->last_frame_stats();
 }
 
+bool LfsRuntime::is_driving_active() const {
+    return (initialized_.load(std::memory_order_acquire) && win32_) ? win32_->is_driving_active() : false;
+}
+
+bool LfsRuntime::cursor_visible() const {
+    return (initialized_.load(std::memory_order_acquire) && win32_) ? win32_->cursor_visible() : true;
+}
+
+CarTelemetry LfsRuntime::car_telemetry() const {
+    if (!initialized_.load(std::memory_order_acquire) || !win32_) return {};
+    return win32_->get_car_telemetry();
+}
+
 } // namespace lfs

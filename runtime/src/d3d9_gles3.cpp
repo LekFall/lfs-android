@@ -2064,6 +2064,7 @@ bool D3d9Backend::init() {
             cur_frame_stats_.swap_ms = elapsed_ms(t_swap);
 
             uint32_t fnum = frames_presented_.fetch_add(1, std::memory_order_relaxed) + 1;
+            win32_.notify_frame_presented(fnum);
             cur_frame_stats_.frame_num = fnum;
             cur_frame_stats_.tex_vram_bytes = tex_vram_bytes_;
             last_frame_stats_ = cur_frame_stats_;

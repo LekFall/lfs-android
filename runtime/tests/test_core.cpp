@@ -1,12 +1,17 @@
+#include "lfs/config_migrator.h"
 #include "lfs/cpu.h"
 #include "lfs/memory.h"
 #include "lfs/pe_loader.h"
 #include "lfs/thunks.h"
+#include "lfs/win32.h"
 
+#include <arpa/inet.h>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 using namespace lfs;
 
@@ -647,6 +652,134 @@ int main() {
         mem.heap_free(t7);
         std::printf("[PASS] Test 7: 10,000-tick (100s @ 100Hz) physics accuracy: x=%.4fm (bit-exact vs Win32 FP64; rel drift vs 80-bit=%.2e, susp=%.2e)\n",
                     jit_x, rel_err_x, rel_err_sy);
+    }
+
+    // Test 8: Alpha.6 config migrator (.con repair, .ply sync, non-destructive cfg.txt) + OutGauge/OutSim + Auto-HUD detection
+    {
+        namespace fs = std::filesystem;
+        fs::path tmp_dir = fs::temp_directory_path() / "lfs_a6_cfg_test";
+        std::error_code ec;
+        fs::remove_all(tmp_dir, ec);
+        fs::create_directories(tmp_dir / "data" / "misc", ec);
+
+        // 8a. Create a broken alpha.5 LFS_Android_Touch_Wheel.con (Brake=-1, Handbrake=axis) + custom button bind
+        std::vector<uint8_t> con(384, 0);
+        std::memcpy(con.data(), "LFSCON\0\x06", 8);
+        int32_t v1 = 1, v0 = 0, v11 = 11;
+        std::memcpy(con.data() + 0x000c, &v0, 4); // broken: combined instead of separate
+        std::memcpy(con.data() + 0x0014, &v0, 4); // broken: handbrake axis instead of button
+        // Put a custom user binding at slot 10 (0x0058) to prove non-destructive repair
+        int16_t custom_btn = 7;
+        std::memcpy(con.data() + 0x0058, &custom_btn, 2);
+        std::memcpy(con.data() + 0x0124, &v11, 4);
+        int16_t neg1 = -1, one = 1, four = 4;
+        std::memcpy(con.data() + 0x0138, &one, 2);   // Throttle axis=1
+        std::memcpy(con.data() + 0x0140, &neg1, 2);  // Broken Brake axis=-1 (alpha.5 bug!)
+        std::memcpy(con.data() + 0x0160, &four, 2);  // Clutch axis=4
+        {
+            std::ofstream f(tmp_dir / "data/misc/LFS_Android_Touch_Wheel.con", std::ios::binary);
+            f.write(reinterpret_cast<const char*>(con.data()), static_cast<std::streamsize>(con.size()));
+        }
+
+        // 8b. Create a realistic driver .ply (Sequential=1, AutoClutch=0)
+        std::vector<uint8_t> ply(64, 0);
+        std::memcpy(ply.data(), "LFSPLY\0\x07", 8);
+        ply[0x0012] = 1; // Sequential
+        ply[0x0013] = 0; // Auto clutch OFF
+        ply[0x0024] = 0x5A; // Sentinel user byte
+        {
+            std::ofstream f(tmp_dir / "data/misc/LekFal.ply", std::ios::binary);
+            f.write(reinterpret_cast<const char*>(ply.data()), static_cast<std::streamsize>(ply.size()));
+        }
+
+        // 8c. Create existing user cfg.txt (preserving Ply Name & Language!)
+        {
+            std::ofstream f(tmp_dir / "cfg.txt", std::ios::binary);
+            f << "Version 0.7G\r\nWelcome U 0\r\nControl Mode 0 0\r\nPly Name LekFal\r\nLanguage Russian\r\nOutGauge Mode 0\r\n";
+        }
+
+        LaunchConfigOptions opts;
+        opts.graphics_profile = GraphicsProfile::Balanced;
+        opts.apply_graphics_profile = true;
+        opts.auto_clutch = true;
+        opts.gearbox_mode = 0; // Automatic
+        opts.enable_outgauge = true;
+        ConfigMigrationReport rep = prepare_game_config(tmp_dir.string(), opts);
+        CHECK(rep.repaired_con);
+        CHECK(rep.updated_ply_count == 1);
+        CHECK(rep.updated_cfg);
+
+        // Verify repaired .con
+        std::vector<uint8_t> con2(384, 0);
+        {
+            std::ifstream f(tmp_dir / "data/misc/LFS_Android_Touch_Wheel.con", std::ios::binary);
+            f.read(reinterpret_cast<char*>(con2.data()), 384);
+        }
+        int32_t tb = 0, hb = 0;
+        int16_t brk_ax = 0, brk_inv = 0, thr_ax = 0, thr_inv = 0, cl_ax = 0, cl_inv = 0, keep_btn = 0;
+        std::memcpy(&tb, con2.data() + 0x000c, 4);
+        std::memcpy(&hb, con2.data() + 0x0014, 4);
+        std::memcpy(&thr_ax, con2.data() + 0x0138, 2);
+        std::memcpy(&thr_inv, con2.data() + 0x013a, 2);
+        std::memcpy(&brk_ax, con2.data() + 0x0140, 2);
+        std::memcpy(&brk_inv, con2.data() + 0x0142, 2);
+        std::memcpy(&cl_ax, con2.data() + 0x0160, 2);
+        std::memcpy(&cl_inv, con2.data() + 0x0162, 2);
+        std::memcpy(&keep_btn, con2.data() + 0x0058, 2);
+        CHECK(tb == 1 && hb == 1);
+        CHECK(thr_ax == 1 && thr_inv == 1);
+        CHECK(brk_ax == 2 && brk_inv == 1);
+        CHECK(cl_ax == 4 && cl_inv == 1);
+        CHECK(keep_btn == 7); // User custom bind preserved!
+
+        // Second pass must be idempotent (no redundant repair)
+        ConfigMigrationReport rep2 = prepare_game_config(tmp_dir.string(), opts);
+        CHECK(!rep2.repaired_con);
+
+        // Verify .ply synced & user byte preserved
+        std::vector<uint8_t> ply2(64, 0);
+        {
+            std::ifstream f(tmp_dir / "data/misc/LekFal.ply", std::ios::binary);
+            f.read(reinterpret_cast<char*>(ply2.data()), 64);
+        }
+        CHECK(ply2[0x0012] == 0);    // Auto gearbox
+        CHECK(ply2[0x0013] == 1);    // Auto clutch ON
+        CHECK(ply2[0x0024] == 0x5A); // Preserved!
+
+        // Verify cfg.txt preserved user data & enabled OutGauge + Wheel Control Mode
+        std::ifstream cf(tmp_dir / "cfg.txt");
+        std::string cfg_all((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        CHECK(cfg_all.find("Ply Name LekFal") != std::string::npos);
+        CHECK(cfg_all.find("Language Russian") != std::string::npos);
+        CHECK(cfg_all.find("Control Mode 0 1") != std::string::npos);
+        CHECK(cfg_all.find("OutGauge Mode 1") != std::string::npos);
+        CHECK(cfg_all.find("Shadow Mode 2") != std::string::npos);
+
+        // 8d. Verify Win32State OutGauge/OutSim decoding & auto Menu/Drive detection
+        HostPlatform hp;
+        Win32State w32(mem, thunks, hp);
+        CHECK(!w32.is_driving_active());
+        uint8_t og_pkt[96] = {};
+        std::memcpy(og_pkt + 4, "XFG", 3);
+        og_pkt[10] = 3; // 2nd gear
+        float spd = 25.0f, rpm = 4200.0f, thr = 0.8f;
+        std::memcpy(og_pkt + 12, &spd, 4);
+        std::memcpy(og_pkt + 16, &rpm, 4);
+        std::memcpy(og_pkt + 48, &thr, 4);
+        w32.notify_frame_presented(10);
+        CHECK(w32.consume_telemetry_udp(htonl(INADDR_LOOPBACK), 30000, og_pkt, sizeof(og_pkt)));
+        // Cursor still visible (pause/menu) -> NOT driving yet
+        CHECK(!w32.is_driving_active());
+        w32.cursor_visible_.store(false);
+        CHECK(w32.is_driving_active());
+        CarTelemetry ct = w32.get_car_telemetry();
+        CHECK(ct.gear == 3 && std::fabs(ct.speed_ms - 25.0f) < 1e-4f && std::fabs(ct.throttle - 0.8f) < 1e-4f);
+        // Pause menu opens (ShowCursor(1)) -> immediately switches back to menu mode
+        w32.cursor_visible_.store(true);
+        CHECK(!w32.is_driving_active());
+
+        fs::remove_all(tmp_dir, ec);
+        std::printf("[PASS] Test 8: Config migrator (.con repair, .ply sync, cfg.txt preservation) + OutGauge/Auto-HUD passed\n");
     }
 
     return 0;

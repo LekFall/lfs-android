@@ -1,3 +1,4 @@
+#include "lfs/config_migrator.h"
 #include "lfs/runtime.h"
 
 #include <EGL/egl.h>
@@ -90,9 +91,17 @@ int main(int argc, char** argv) {
     uint32_t stop_after_3d = 10;
     uint32_t width = 960, height = 540;
     bool save_pngs = true;
-    uint32_t esc_at_3d = 0;
+    bool run_prepare_cfg = false;
+    LaunchConfigOptions cfg_opts;
+    std::vector<uint32_t> esc_at_3d_list;
     struct ScheduledClick { uint32_t at_3d = 0; int32_t x = 0; int32_t y = 0; };
+    struct ScheduledCtrl {
+        uint32_t at_3d = 0;
+        float steer = 0.0f, thr = 0.0f, brk = 0.0f, cl = 0.0f, hbrk = 0.0f;
+        uint32_t btns = 0;
+    };
     std::vector<ScheduledClick> clicks;
+    std::vector<ScheduledCtrl> ctrls;
     std::vector<uint32_t> save_3d_list;
 
     for (int i = 1; i < argc; ++i) {
@@ -106,16 +115,40 @@ int main(int argc, char** argv) {
         else if (a == "--width" && i + 1 < argc) width = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (a == "--height" && i + 1 < argc) height = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (a == "--no-png") save_pngs = false;
-        else if (a == "--esc-at-3d" && i + 1 < argc) esc_at_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
-        else if (a == "--click-at-3d" && i + 3 < argc) {
+        else if (a == "--prepare-config") run_prepare_cfg = true;
+        else if (a == "--profile" && i + 1 < argc) {
+            cfg_opts.graphics_profile = static_cast<GraphicsProfile>(std::atoi(argv[++i]));
+            cfg_opts.apply_graphics_profile = true;
+        } else if (a == "--gearbox" && i + 1 < argc) {
+            cfg_opts.gearbox_mode = std::atoi(argv[++i]);
+        } else if (a == "--enable-outsim") {
+            cfg_opts.enable_outsim = true;
+            run_prepare_cfg = true;
+        } else if (a == "--esc-at-3d" && i + 1 < argc) {
+            esc_at_3d_list.push_back(static_cast<uint32_t>(std::atoi(argv[++i])));
+        } else if (a == "--click-at-3d" && i + 3 < argc) {
             ScheduledClick sc;
             sc.at_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
             sc.x = std::atoi(argv[++i]);
             sc.y = std::atoi(argv[++i]);
             clicks.push_back(sc);
+        } else if (a == "--ctrl-at-3d" && i + 7 < argc) {
+            ScheduledCtrl c;
+            c.at_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
+            c.steer = static_cast<float>(std::atof(argv[++i]));
+            c.thr = static_cast<float>(std::atof(argv[++i]));
+            c.brk = static_cast<float>(std::atof(argv[++i]));
+            c.cl = static_cast<float>(std::atof(argv[++i]));
+            c.hbrk = static_cast<float>(std::atof(argv[++i]));
+            c.btns = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
+            ctrls.push_back(c);
         } else if (a == "--save-3d" && i + 1 < argc) {
             save_3d_list.push_back(static_cast<uint32_t>(std::atoi(argv[++i])));
         }
+    }
+
+    if (run_prepare_cfg) {
+        prepare_game_config(game_dir, cfg_opts);
     }
 
     auto read_rss_mb = []() -> double {
@@ -183,6 +216,18 @@ int main(int argc, char** argv) {
                 st.draws, st.shader_draws, st.fbo_switches,
                 static_cast<double>(st.tex_vram_bytes) / (1024.0 * 1024.0), read_rss_mb());
         }
+        if (frames_3d > 0) {
+            CarTelemetry ct = rt.car_telemetry();
+            if (ct.og_packets > 0 || ct.os_packets > 0) {
+                std::fprintf(stderr,
+                    "[DRIVE] 3d=%u drv=%d cur=%d og=%u car=%s gear=%u spd=%.2fkm/h rpm=%.0f "
+                    "thr=%.2f brk=%.2f cl=%.2f | os=%u pos=(%.2f,%.2f,%.2f) vel=(%.2f,%.2f) hdg=%.3f\n",
+                    frames_3d, rt.is_driving_active() ? 1 : 0, rt.cursor_visible() ? 1 : 0,
+                    ct.og_packets, ct.car, static_cast<unsigned>(ct.gear), ct.speed_ms * 3.6f,
+                    ct.rpm, ct.throttle, ct.brake, ct.clutch,
+                    ct.os_packets, ct.pos_x, ct.pos_y, ct.pos_z, ct.vel_x, ct.vel_y, ct.heading);
+            }
+        }
         bool extra_save = false;
         for (uint32_t s3 : save_3d_list) {
             if (frames_3d == s3) { extra_save = true; break; }
@@ -193,11 +238,13 @@ int main(int argc, char** argv) {
             else std::snprintf(buf, sizeof(buf), "%s/frame_%03u.png", out_dir.c_str(), frame);
             egl.save_png(buf);
         }
-        if (esc_at_3d > 0 && frames_3d == esc_at_3d) {
-            std::fprintf(stderr, "[RUNNER] Injecting VK_ESCAPE down at 3d=%u\n", frames_3d);
-            rt.post_key_event(0x1B, true, 0);
-        } else if (esc_at_3d > 0 && frames_3d == esc_at_3d + 1) {
-            rt.post_key_event(0x1B, false, 0);
+        for (uint32_t ea : esc_at_3d_list) {
+            if (frames_3d == ea) {
+                std::fprintf(stderr, "[RUNNER] Injecting VK_ESCAPE down at 3d=%u\n", frames_3d);
+                rt.post_key_event(0x1B, true, 0);
+            } else if (frames_3d == ea + 1) {
+                rt.post_key_event(0x1B, false, 0);
+            }
         }
         for (const auto& sc : clicks) {
             if (frames_3d == sc.at_3d) {
@@ -205,6 +252,20 @@ int main(int argc, char** argv) {
                 rt.post_mouse_button(0, true, sc.x, sc.y);
             } else if (frames_3d == sc.at_3d + 1) {
                 rt.post_mouse_button(0, false, sc.x, sc.y);
+            }
+        }
+        for (const auto& c : ctrls) {
+            if (frames_3d == c.at_3d) {
+                InputState ist;
+                ist.steer = c.steer;
+                ist.throttle = c.thr;
+                ist.brake = c.brk;
+                ist.clutch = c.cl;
+                ist.handbrake = c.hbrk;
+                ist.buttons = c.btns;
+                std::fprintf(stderr, "[RUNNER] Set controls at 3d=%u: steer=%.2f thr=%.2f brk=%.2f cl=%.2f hbrk=%.2f btns=0x%x\n",
+                             frames_3d, c.steer, c.thr, c.brk, c.cl, c.hbrk, c.btns);
+                rt.update_input_state(ist);
             }
         }
         if ((stop_after_3d > 0 && frames_3d >= stop_after_3d) || frame >= max_frames) {

@@ -158,6 +158,7 @@ void Win32State::register_misc() {
             std::lock_guard<std::mutex> lock(mtx_);
             auto it = sockets_.find(c.arg(0));
             if (it != sockets_.end()) { fd = it->second; sockets_.erase(it); }
+            socket_peers_.erase(c.arg(0));
         }
         if (fd >= 0) ::close(fd);
         c.set_ret(0);
@@ -190,6 +191,13 @@ void Win32State::register_misc() {
         int fd = get_fd(c.arg(0));
         const void* sa = c.arg_ptr(1, c.arg(2));
         if (fd < 0 || !sa) { c.set_ret(0xFFFFFFFFu); return; }
+        if (c.arg(2) >= sizeof(sockaddr_in)) {
+            const auto* sin = static_cast<const sockaddr_in*>(sa);
+            if (sin->sin_family == AF_INET) {
+                std::lock_guard<std::mutex> lock(mtx_);
+                socket_peers_[c.arg(0)] = {sin->sin_addr.s_addr, ntohs(sin->sin_port)};
+            }
+        }
         int rc = ::connect(fd, static_cast<const struct sockaddr*>(sa), c.arg(2));
         if (rc < 0) last_wsa_error_ = map_errno(errno);
         c.set_ret(static_cast<uint32_t>(rc));
@@ -198,6 +206,20 @@ void Win32State::register_misc() {
         int fd = get_fd(c.arg(0));
         const void* buf = c.arg_ptr(1, c.arg(2));
         if (fd < 0 || !buf) { c.set_ret(0xFFFFFFFFu); return; }
+        uint32_t peer_ip = 0;
+        uint16_t peer_port = 0;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            auto pit = socket_peers_.find(c.arg(0));
+            if (pit != socket_peers_.end()) {
+                peer_ip = pit->second.first;
+                peer_port = pit->second.second;
+            }
+        }
+        if (peer_port != 0 && consume_telemetry_udp(peer_ip, peer_port, buf, c.arg(2))) {
+            c.set_ret(c.arg(2));
+            return;
+        }
         ssize_t rc = ::send(fd, buf, c.arg(2), MSG_NOSIGNAL);
         if (rc < 0) last_wsa_error_ = map_errno(errno);
         c.set_ret(static_cast<uint32_t>(rc));
@@ -215,6 +237,14 @@ void Win32State::register_misc() {
         const void* buf = c.arg_ptr(1, c.arg(2));
         const void* to = c.arg_ptr(4, c.arg(5));
         if (fd < 0 || !buf || !to) { c.set_ret(0xFFFFFFFFu); return; }
+        if (c.arg(5) >= sizeof(sockaddr_in)) {
+            const auto* sin = static_cast<const sockaddr_in*>(to);
+            if (sin->sin_family == AF_INET &&
+                consume_telemetry_udp(sin->sin_addr.s_addr, ntohs(sin->sin_port), buf, c.arg(2))) {
+                c.set_ret(c.arg(2));
+                return;
+            }
+        }
         ssize_t rc = ::sendto(fd, buf, c.arg(2), MSG_NOSIGNAL, static_cast<const struct sockaddr*>(to), c.arg(5));
         if (rc < 0) last_wsa_error_ = map_errno(errno);
         c.set_ret(static_cast<uint32_t>(rc));
@@ -271,6 +301,78 @@ void Win32State::register_misc() {
                                    static_cast<uint16_t>(e->stack_cleanup / 4), e->handler);
         }
     }
+}
+
+bool Win32State::consume_telemetry_udp(uint32_t ip_be, uint16_t port_host, const void* buf, size_t len) {
+    if (!buf) return false;
+    const auto* b = static_cast<const uint8_t*>(buf);
+    uint32_t now_ms = get_tick_ms();
+    bool is_loopback = (ip_be == htonl(INADDR_LOOPBACK));
+
+    // Official LFS OutGaugePack (92 or 96 bytes) on port 30000:
+    //   0: u32 time, 4: char car[4], 8: u16 flags, 10: u8 gear, 11: u8 plid,
+    //   12: f32 speed(m/s), 16: f32 rpm, 20: f32 turbo, 24: f32 engTemp,
+    //   28: f32 fuel, 32: f32 oilPress, 36: f32 oilTemp, 40: u32 dashLights,
+    //   44: u32 showLights, 48: f32 throttle, 52: f32 brake, 56: f32 clutch
+    if (port_host == 30000 && len >= 92) {
+        std::lock_guard<std::mutex> lk(telem_mtx_);
+        std::memcpy(&car_telem_.og_time_ms, b + 0, 4);
+        std::memcpy(car_telem_.car, b + 4, 4);
+        car_telem_.car[4] = '\0';
+        std::memcpy(&car_telem_.flags, b + 8, 2);
+        car_telem_.gear = b[10];
+        car_telem_.plid = b[11];
+        std::memcpy(&car_telem_.speed_ms, b + 12, 4);
+        std::memcpy(&car_telem_.rpm, b + 16, 4);
+        std::memcpy(&car_telem_.throttle, b + 48, 4);
+        std::memcpy(&car_telem_.brake, b + 52, 4);
+        std::memcpy(&car_telem_.clutch, b + 56, 4);
+        car_telem_.og_last_host_ms = now_ms;
+        car_telem_.og_packets++;
+        og_last_frame_ = cur_frame_.load(std::memory_order_relaxed);
+        return is_loopback;
+    }
+
+    // Official LFS OutSimPack (64 or 68 bytes) on port 30001:
+    //   0: u32 time, 4..15: f32 angVel[3], 16..27: f32 heading, pitch, roll,
+    //   28..39: f32 accel[3], 40..51: f32 vel[3], 52..63: i32 pos[3] (1/65536 m)
+    if (port_host == 30001 && len >= 64) {
+        int32_t px = 0, py = 0, pz = 0;
+        std::lock_guard<std::mutex> lk(telem_mtx_);
+        std::memcpy(&car_telem_.os_time_ms, b + 0, 4);
+        std::memcpy(&car_telem_.heading, b + 16, 4);
+        std::memcpy(&car_telem_.pitch, b + 20, 4);
+        std::memcpy(&car_telem_.roll, b + 24, 4);
+        std::memcpy(&car_telem_.vel_x, b + 40, 4);
+        std::memcpy(&car_telem_.vel_y, b + 44, 4);
+        std::memcpy(&car_telem_.vel_z, b + 48, 4);
+        std::memcpy(&px, b + 52, 4);
+        std::memcpy(&py, b + 56, 4);
+        std::memcpy(&pz, b + 60, 4);
+        car_telem_.pos_x = static_cast<float>(px) / 65536.0f;
+        car_telem_.pos_y = static_cast<float>(py) / 65536.0f;
+        car_telem_.pos_z = static_cast<float>(pz) / 65536.0f;
+        car_telem_.os_last_host_ms = now_ms;
+        car_telem_.os_packets++;
+        return is_loopback;
+    }
+    return false;
+}
+
+bool Win32State::is_driving_active() const {
+    if (cursor_visible_.load(std::memory_order_relaxed)) return false;
+    uint32_t now_ms = get_tick_ms();
+    uint32_t f = cur_frame_.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(telem_mtx_);
+    if (car_telem_.og_packets == 0) return false;
+    bool fresh_time = (now_ms >= car_telem_.og_last_host_ms) && ((now_ms - car_telem_.og_last_host_ms) < 2000u);
+    bool fresh_frame = (f <= og_last_frame_ + 3u);
+    return fresh_time || fresh_frame;
+}
+
+CarTelemetry Win32State::get_car_telemetry() const {
+    std::lock_guard<std::mutex> lk(telem_mtx_);
+    return car_telem_;
 }
 
 } // namespace lfs

@@ -113,23 +113,26 @@ bool DirectInput8Backend::init() {
             uint32_t cb_fn = c.arg(1), pv_ref = c.arg(2);
             auto it = devices_.find(id);
             if (cb_fn && it != devices_.end() && it->second.kind == DiDeviceKind::Wheel) {
-                // Official DirectInput8 axis GUIDs ({A36D02E0..E5-C9F3-11CF-BFC7-444553540000})
-                static const uint8_t GUID_X[16]  = {0xE0,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7, 0x44,0x45,0x53,0x54,0x00,0x00};
-                static const uint8_t GUID_Y[16]  = {0xE1,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7, 0x44,0x45,0x53,0x54,0x00,0x00};
-                static const uint8_t GUID_Z[16]  = {0xE2,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7, 0x44,0x45,0x53,0x54,0x00,0x00};
-                static const uint8_t GUID_RZ[16] = {0xE5,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7, 0x44,0x45,0x53,0x54,0x00,0x00};
-                static const uint8_t GUID_SL[16] = {0xE4,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7, 0x44,0x45,0x53,0x54,0x00,0x00};
-                static const uint8_t GUID_BTN[16]= {0xF0,0x02,0x6D,0xA3, 0xF3,0xC9, 0xCF,0x11, 0xBF,0xC7, 0x44,0x45,0x53,0x54,0x00,0x00};
+                // Official Microsoft DirectInput8 axis GUIDs (dinput.h):
+                //   GUID_XAxis  = A36D02E0 -> LFS bit 0 (lX,  ofs 0)  [Steer]
+                //   GUID_YAxis  = A36D02E1 -> LFS bit 1 (lY,  ofs 4)  [Throttle]
+                //   GUID_RzAxis = A36D02E3 -> LFS bit 5 (lRz, ofs 20) [Brake]
+                //   GUID_Slider = A36D02E4 -> LFS bits 6&7 (rglSlider[0..1], ofs 24&28) [Clutch]
+                static const uint8_t GUID_X[16]  = {0xE0,0x02,0x6D,0xA3, 0xF3,0xC9,0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
+                static const uint8_t GUID_Y[16]  = {0xE1,0x02,0x6D,0xA3, 0xF3,0xC9,0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
+                static const uint8_t GUID_RZ[16] = {0xE3,0x02,0x6D,0xA3, 0xF3,0xC9,0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
+                static const uint8_t GUID_SL[16] = {0xE4,0x02,0x6D,0xA3, 0xF3,0xC9,0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
+                static const uint8_t GUID_BTN[16]= {0xF0,0x02,0x6D,0xA3, 0xF3,0xC9,0xCF,0x11, 0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00};
 
-                // Report 5 analog axes + 16 buttons via DIDEVICEOBJECTINSTANCEA (316 bytes)
+                // Report standard racing wheel axes (LFS adds 5 axes: lX, lY, lRz, rglSlider[0], rglSlider[1])
+                // and auto-assigns: Steer=lX(inv=0), Throttle=lY(inv=1), Brake=lRz(inv=1), Clutch=rglSlider[1](inv=1)
                 uint32_t inst = mem_.heap_alloc(320, true);
                 struct AxisSpec { uint32_t ofs; uint32_t type; const uint8_t* guid; const char* name; };
                 const AxisSpec axes[] = {
                     {0,  0x00000002u | (0 << 8), GUID_X,  "Steering Axis"},
                     {4,  0x00000002u | (1 << 8), GUID_Y,  "Throttle Axis"},
-                    {8,  0x00000002u | (2 << 8), GUID_Z,  "Brake Axis"},
-                    {20, 0x00000002u | (3 << 8), GUID_RZ, "Clutch Axis"},
-                    {24, 0x00000002u | (4 << 8), GUID_SL, "Handbrake Axis"},
+                    {20, 0x00000002u | (2 << 8), GUID_RZ, "Brake Axis"},
+                    {24, 0x00000002u | (3 << 8), GUID_SL, "Clutch Axis"},
                 };
                 for (const auto& a : axes) {
                     std::memset(mem_.to_host(inst, 316), 0, 316);
@@ -206,15 +209,24 @@ bool DirectInput8Backend::init() {
                 c.mem.write<uint8_t>(dst + 13, st.mouse_right ? 0x80 : 0);
             } else if (it->second.kind == DiDeviceKind::Wheel && cb >= 80) {
                 // DIJOYSTATE (80 bytes) / DIJOYSTATE2 (272 bytes):
-                // lX(0)=Steer, lY(4)=Throttle, lZ(8)=Brake, lRx(12), lRy(16), lRz(20)=Clutch,
-                // rglSlider[0](24)=Handbrake, rgdwPOV[0..3](32..44)=-1, rgbButtons[0..31](48..79)
+                // Standard DirectInput racing wheel polarity (matches LFS default invert=1 on pedals):
+                //   lX(0)           = Steer     [0=left, 32768=center, 65535=right] (invert=0)
+                //   lY(4)           = Throttle  [65535=released 0%, 0=pressed 100%] (invert=1)
+                //   lZ(8)           = Handbrake [65535=released 0%, 0=pressed 100%] (aux)
+                //   lRz(20)         = Brake     [65535=released 0%, 0=pressed 100%] (invert=1)
+                //   rglSlider[0](24)= Clutch    [65535=released 0%, 0=pressed 100%] (invert=1)
+                //   rglSlider[1](28)= Clutch    [65535=released 0%, 0=pressed 100%] (LFS default Clutch slot 7)
+                //   rgdwPOV[0..3](32..44) = -1, rgbButtons[0..15](48..63)
                 int32_t mn = it->second.axis_min;
                 int32_t mx = it->second.axis_max;
                 c.mem.write<int32_t>(dst + 0,  map_axis((st.steer + 1.0f) * 0.5f, mn, mx));
-                c.mem.write<int32_t>(dst + 4,  map_axis(st.throttle, mn, mx));
-                c.mem.write<int32_t>(dst + 8,  map_axis(st.brake, mn, mx));
-                c.mem.write<int32_t>(dst + 20, map_axis(st.clutch, mn, mx));
-                c.mem.write<int32_t>(dst + 24, map_axis(st.handbrake, mn, mx));
+                c.mem.write<int32_t>(dst + 4,  map_axis(1.0f - st.throttle, mn, mx));
+                c.mem.write<int32_t>(dst + 8,  map_axis(1.0f - st.handbrake, mn, mx));
+                c.mem.write<int32_t>(dst + 12, map_axis(0.5f, mn, mx));
+                c.mem.write<int32_t>(dst + 16, map_axis(0.5f, mn, mx));
+                c.mem.write<int32_t>(dst + 20, map_axis(1.0f - st.brake, mn, mx));
+                c.mem.write<int32_t>(dst + 24, map_axis(1.0f - st.clutch, mn, mx));
+                c.mem.write<int32_t>(dst + 28, map_axis(1.0f - st.clutch, mn, mx));
                 for (int p = 0; p < 4; ++p) c.mem.write<uint32_t>(dst + 32 + p * 4, 0xFFFFFFFFu);
                 for (uint32_t b = 0; b < 16; ++b) {
                     c.mem.write<uint8_t>(dst + 48 + b, (st.buttons & (1u << b)) ? 0x80 : 0);

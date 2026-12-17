@@ -1,4 +1,5 @@
 #include "android_audio_aaudio.h"
+#include "lfs/config_migrator.h"
 #include "lfs/runtime.h"
 
 #include <EGL/egl.h>
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -269,7 +271,11 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                                           jstring j_game_dir,
                                           jstring j_cache_dir,
                                           jint width,
-                                          jint height) {
+                                          jint height,
+                                          jint graphics_profile,
+                                          jboolean apply_graphics_profile,
+                                          jboolean auto_clutch,
+                                          jint gearbox_mode) {
     std::lock_guard<std::mutex> lock(g_mtx);
     if (g_session && g_session->running.load()) {
         return JNI_FALSE;
@@ -283,6 +289,15 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
 
     std::string game_dir = jstr_to_cpp(env, j_game_dir);
     std::string cache_dir = jstr_to_cpp(env, j_cache_dir);
+
+    lfs::LaunchConfigOptions cfg_opts;
+    cfg_opts.graphics_profile = static_cast<lfs::GraphicsProfile>(
+        graphics_profile < 0 ? 0 : (graphics_profile > 2 ? 2 : graphics_profile));
+    cfg_opts.apply_graphics_profile = (apply_graphics_profile == JNI_TRUE);
+    cfg_opts.auto_clutch = (auto_clutch == JNI_TRUE);
+    cfg_opts.gearbox_mode = static_cast<int>(gearbox_mode);
+    cfg_opts.enable_outgauge = true;
+    cfg_opts.enable_outsim = false;
 
     auto sess = std::make_unique<AndroidSession>();
     sess->window = win;
@@ -340,18 +355,31 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         }
     });
 
-    sess->game_thread = std::thread([raw, game_dir, cache_dir]() {
-        // Persist all native stderr diagnostics to <cache_dir>/lfs_runtime.log for 1-tap in-app export
+    sess->game_thread = std::thread([raw, game_dir, cache_dir, cfg_opts]() {
+        // Rotate previous meaningful log (>2KB) to lfs_runtime_prev.log so a quick relaunch never loses 3D telemetry!
         std::string log_path = cache_dir + "/lfs_runtime.log";
+        std::string prev_log_path = cache_dir + "/lfs_runtime_prev.log";
+        {
+            std::error_code ec;
+            auto sz = std::filesystem::file_size(log_path, ec);
+            if (!ec && sz > 2048) {
+                std::filesystem::copy_file(log_path, prev_log_path,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+            }
+        }
         std::FILE* log_fp = std::freopen(log_path.c_str(), "w", stderr);
         if (log_fp) {
             std::setvbuf(stderr, nullptr, _IOLBF, 0);
         }
-        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.5) ===\n");
-        std::fprintf(stderr, "GameDir: %s\nCacheDir: %s\nRequested Resolution: %ux%u\n",
-                     game_dir.c_str(), cache_dir.c_str(), raw->render_w, raw->render_h);
-        LOGI("Starting LFS runtime thread (dir=%s, %ux%u, log=%s)",
-             game_dir.c_str(), raw->render_w, raw->render_h, log_path.c_str());
+        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.6) ===\n");
+        std::fprintf(stderr, "GameDir: %s\nCacheDir: %s\nRequested Resolution: %ux%u | Profile: %d | AutoClutch: %d | Gearbox: %d\n",
+                     game_dir.c_str(), cache_dir.c_str(), raw->render_w, raw->render_h,
+                     static_cast<int>(cfg_opts.graphics_profile),
+                     cfg_opts.auto_clutch ? 1 : 0, cfg_opts.gearbox_mode);
+        lfs::prepare_game_config(game_dir, cfg_opts);
+        LOGI("Starting LFS runtime thread (dir=%s, %ux%u, profile=%d, log=%s)",
+             game_dir.c_str(), raw->render_w, raw->render_h,
+             static_cast<int>(cfg_opts.graphics_profile), log_path.c_str());
 
         // Pre-initialize EGL early so GPU/EGL/GLES parameters are always logged in diagnostics
         // even if LFS exits prior to CreateDevice.
@@ -594,6 +622,33 @@ JNIEXPORT jint JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetStallSeconds(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lock(g_mtx);
     return g_session ? static_cast<jint>(g_session->stall_seconds.load(std::memory_order_relaxed)) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_lfsandroid_LfsNative_nativeGetPhase(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(g_mtx);
+    return g_session ? static_cast<jint>(g_session->phase.load(std::memory_order_relaxed)) : 0;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lfsandroid_LfsNative_nativeIsDrivingMode(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(g_mtx);
+    if (!g_session || !g_session->runtime) return JNI_FALSE;
+    return g_session->runtime->is_driving_active() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_lfsandroid_LfsNative_nativeGetSpeedKmh(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(g_mtx);
+    if (!g_session || !g_session->runtime) return 0.0f;
+    return g_session->runtime->car_telemetry().speed_ms * 3.6f;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_lfsandroid_LfsNative_nativeGetGear(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(g_mtx);
+    if (!g_session || !g_session->runtime) return 1;
+    return static_cast<jint>(g_session->runtime->car_telemetry().gear);
 }
 
 } // extern "C"

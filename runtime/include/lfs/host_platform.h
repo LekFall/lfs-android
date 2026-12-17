@@ -44,10 +44,10 @@ struct InputState {
     float clutch = 0.0f;
     float handbrake = 0.0f;
 
-    // Digital racing buttons bitmask:
-    // bit 0: shift up, bit 1: shift down, bit 2: handbrake, bit 3: clutch,
-    // bit 4: camera, bit 5: look back, bit 6: horn, bit 7: reset car,
-    // bit 8: pause/esc, bit 9: lights, bit 10: pit limiter, bit 11: ignition
+    // DirectInput wheel button bitmask (matches LFS default wheel bindings):
+    // bit 0 (btn 1): handbrake, bit 1 (btn 2): horn,
+    // bit 4 (btn 5): shift up,  bit 5 (btn 6): shift down,
+    // bit 6 (btn 7): look right, bit 7 (btn 8): look left
     uint32_t buttons = 0;
 
     // Virtual mouse / menu touch state (in guest client coordinates)
@@ -58,6 +58,37 @@ struct InputState {
 
     // Key state bitmap (Win32 VK_ codes 0..255)
     uint8_t vk_down[256] = {};
+};
+
+// Live telemetry decoded passively from official LFS OutGauge / OutSim UDP packets
+struct CarTelemetry {
+    // OutGauge (sent by LFS while in-car on track)
+    uint32_t og_time_ms = 0;
+    uint32_t og_last_host_ms = 0;
+    uint32_t og_packets = 0;
+    char car[5] = {};
+    uint16_t flags = 0;
+    uint8_t gear = 1;       // 0=R, 1=N, 2=1st, 3=2nd, ...
+    uint8_t plid = 0;
+    float speed_ms = 0.0f;  // m/s (multiply by 3.6 for km/h)
+    float rpm = 0.0f;
+    float throttle = 0.0f;  // 0..1 as seen by LFS physics
+    float brake = 0.0f;     // 0..1 as seen by LFS physics
+    float clutch = 0.0f;    // 0..1 as seen by LFS physics
+
+    // OutSim (optional physics coordinates & attitude)
+    uint32_t os_time_ms = 0;
+    uint32_t os_last_host_ms = 0;
+    uint32_t os_packets = 0;
+    float pos_x = 0.0f;     // World meters (int32 / 65536.0)
+    float pos_y = 0.0f;
+    float pos_z = 0.0f;
+    float vel_x = 0.0f;     // World m/s
+    float vel_y = 0.0f;
+    float vel_z = 0.0f;
+    float heading = 0.0f;   // Radians
+    float pitch = 0.0f;
+    float roll = 0.0f;
 };
 
 } // namespace lfs

@@ -49,6 +49,9 @@ public:
     uint32_t last_ps_id() const;
     uint64_t tex_vram_bytes() const;
     D3d9FrameStats last_frame_stats() const;
+    bool is_driving_active() const;
+    bool cursor_visible() const;
+    CarTelemetry car_telemetry() const;
 
 private:
     mutable std::mutex lifecycle_mtx_;

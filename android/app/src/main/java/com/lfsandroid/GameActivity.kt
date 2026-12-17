@@ -5,18 +5,25 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -35,18 +42,56 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     @Volatile private var started = false
     @Volatile private var exiting = false
 
-    private val fpsUpdater = object : Runnable {
+    // Tilt sensor smoothing + zero calibration
+    private var tiltFiltered = 0f
+    private var tiltZeroOffset = 0f
+    private var lastRawTilt = 0f
+    private var manualHudOverride: Boolean? = null
+
+    private val hudUpdater = object : Runnable {
         override fun run() {
             if (started && !exiting) {
                 val fps = LfsNative.nativeGetFps()
                 val frames = LfsNative.nativeGetFrames()
                 val stall = LfsNative.nativeGetStallSeconds()
-                controlsView.hudFpsText = if (stall >= 3) {
-                    String.format("STALL %ds  #%d", stall, frames)
-                } else {
-                    String.format("%.1f FPS  #%d", fps, frames)
+                val phase = LfsNative.nativeGetPhase()
+                val driving = LfsNative.nativeIsDrivingMode()
+
+                // Auto-switch Menu Touch <-> Driving HUD seamlessly!
+                if (settings.autoSwitchHud && manualHudOverride == null) {
+                    val wantMenu = !driving
+                    if (controlsView.menuTouchMode != wantMenu) {
+                        controlsView.menuTouchMode = wantMenu
+                    }
                 }
-                uiHandler.postDelayed(this, 500)
+
+                // Loading progress indicator during boot / track rebuild
+                controlsView.loadingBannerText = when {
+                    phase == 0 && frames == 0 -> "Initializing Live for Speed engine..."
+                    phase == 1 && frames in 2..195 -> "Loading track, shaders & textures... (#$frames)"
+                    else -> ""
+                }
+
+                // Live compact telemetry badge
+                controlsView.hudFpsText = if (stall >= 3) {
+                    String.format("STALL %ds", stall)
+                } else {
+                    String.format("%.0f FPS", fps)
+                }
+
+                if (driving) {
+                    val spd = LfsNative.nativeGetSpeedKmh().toInt().coerceAtLeast(0)
+                    val gearStr = when (val g = LfsNative.nativeGetGear()) {
+                        0 -> "R"
+                        1 -> "N"
+                        else -> (g - 1).toString()
+                    }
+                    controlsView.hudDriveBadge = "$gearStr  |  $spd km/h"
+                } else {
+                    controlsView.hudDriveBadge = ""
+                }
+
+                uiHandler.postDelayed(this, 120)
             }
         }
     }
@@ -78,8 +123,8 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
             onQuickKey = { vk, down ->
                 LfsNative.nativeKeyEvent(vk, down, 0)
             },
-            onExitRequested = {
-                exitToLauncher("Exited to launcher")
+            onQuickMenuRequested = {
+                showQuickMenuDialog()
             },
             onKeyboardRequested = {
                 showTextInputDialog()
@@ -95,14 +140,135 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     }
 
+    private fun updateSensorRegistration() {
+        sensorManager?.unregisterListener(this)
+        if (settings.steeringMode == SteeringMode.TILT && accelSensor != null && !exiting) {
+            sensorManager?.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME)
+        }
+    }
+
+    private fun showQuickMenuDialog() {
+        if (exiting || isFinishing) return
+        val hudLabel = if (controlsView.menuTouchMode) "Switch to Driving Controls" else "Switch to Menu Touch"
+        val items = mutableListOf(
+            "Steering: ${settings.steeringMode.label}",
+            "Gearbox: ${settings.gearboxMode.label} (toggle in-game)",
+            "Tune Sensitivity & Layout...",
+            hudLabel,
+            "Reset Car (SPACE)",
+            "Send Text (Keyboard)",
+            "Exit to Launcher"
+        )
+        if (settings.steeringMode == SteeringMode.TILT) {
+            items.add(1, "Recenter Tilt Steering")
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("LFS Quick Menu")
+            .setItems(items.toTypedArray()) { _, which ->
+                val choice = items[which]
+                when {
+                    choice.startsWith("Steering:") -> {
+                        val next = (settings.steeringMode.ordinal + 1) % SteeringMode.entries.size
+                        settings.steeringMode = SteeringMode.entries[next]
+                        controlsView.resetAllDrivingInputs()
+                        controlsView.relayoutControls()
+                        updateSensorRegistration()
+                        Toast.makeText(this, "Steering: ${settings.steeringMode.label}", Toast.LENGTH_SHORT).show()
+                    }
+                    choice == "Recenter Tilt Steering" -> {
+                        tiltZeroOffset = lastRawTilt
+                        Toast.makeText(this, "Tilt center calibrated", Toast.LENGTH_SHORT).show()
+                    }
+                    choice.startsWith("Gearbox:") -> {
+                        // Toggle both Android HUD paddles and send LFS's official SHIFT+G shortcut!
+                        settings.gearboxMode = if (settings.gearboxMode == GearboxMode.AUTO) GearboxMode.MANUAL else GearboxMode.AUTO
+                        controlsView.relayoutControls()
+                        LfsNative.nativeKeyEvent(0x10, true, 0) // VK_SHIFT down
+                        uiHandler.postDelayed({ LfsNative.nativeKeyEvent('G'.code, true, 0) }, 30)
+                        uiHandler.postDelayed({ LfsNative.nativeKeyEvent('G'.code, false, 0) }, 120)
+                        uiHandler.postDelayed({ LfsNative.nativeKeyEvent(0x10, false, 0) }, 160)
+                        Toast.makeText(this, "Gearbox: ${settings.gearboxMode.label}", Toast.LENGTH_SHORT).show()
+                    }
+                    choice.startsWith("Tune Sensitivity") -> {
+                        showQuickTuningDialog()
+                    }
+                    choice == hudLabel -> {
+                        val nextMenu = !controlsView.menuTouchMode
+                        manualHudOverride = nextMenu
+                        controlsView.menuTouchMode = nextMenu
+                        // Clear manual override after 15s or next screen transition if autoSwitchHud is on
+                        uiHandler.postDelayed({ manualHudOverride = null }, 8000)
+                    }
+                    choice.startsWith("Reset Car") -> {
+                        LfsNative.nativeKeyEvent(0x20, true, 0x20)
+                        uiHandler.postDelayed({ LfsNative.nativeKeyEvent(0x20, false, 0) }, 140)
+                    }
+                    choice.startsWith("Send Text") -> {
+                        showTextInputDialog()
+                    }
+                    choice.startsWith("Exit to Launcher") -> {
+                        exitToLauncher(null)
+                    }
+                }
+                hideSystemUi()
+            }
+            .setNegativeButton("Resume") { _, _ -> hideSystemUi() }
+            .setOnDismissListener { hideSystemUi() }
+            .show()
+    }
+
+    private fun showQuickTuningDialog() {
+        val pad = 42
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, 24, pad, 12)
+        }
+        fun addSlider(title: String, min: Float, max: Float, current: Float, onVal: (Float) -> Unit) {
+            val tv = TextView(this).apply {
+                text = "$title: ${"%.0f".format(current * 100f)}%"
+                textSize = 14f
+            }
+            val sb = SeekBar(this).apply {
+                this.max = 100
+                progress = (((current - min) / (max - min)) * 100f).toInt().coerceIn(0, 100)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                        val v = min + (max - min) * (p / 100f)
+                        tv.text = "$title: ${"%.0f".format(v * 100f)}%"
+                        onVal(v)
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            }
+            box.addView(tv)
+            box.addView(sb)
+        }
+        addSlider("Steering Sensitivity", 0.5f, 2.0f, settings.steerSensitivity) { settings.steerSensitivity = it }
+        addSlider("Control Size", 0.8f, 1.3f, settings.controlScale) {
+            settings.controlScale = it; controlsView.relayoutControls()
+        }
+        addSlider("HUD Opacity", 0.4f, 1.0f, settings.controlOpacity) {
+            settings.controlOpacity = it; controlsView.invalidate()
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Control Tuning")
+            .setView(box)
+            .setPositiveButton("Done") { _, _ -> hideSystemUi() }
+            .setOnDismissListener { hideSystemUi() }
+            .show()
+    }
+
     private fun showTextInputDialog() {
         if (exiting || isFinishing) return
         val input = EditText(this).apply {
-            hint = "Driver name or text..."
+            hint = "Driver name or chat message..."
             isSingleLine = true
         }
         AlertDialog.Builder(this)
-            .setTitle("Send Text to LFS")
+            .setTitle("Keyboard Input")
             .setView(input)
             .setPositiveButton("Send") { _, _ ->
                 val text = input.text.toString()
@@ -131,7 +297,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     private fun exitToLauncher(message: String?) {
         if (exiting) return
         exiting = true
-        uiHandler.removeCallbacks(fpsUpdater)
+        uiHandler.removeCallbacks(hudUpdater)
         LfsNative.listener = null
         Thread {
             if (started) {
@@ -150,7 +316,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     override fun onMessageBox(caption: String, text: String, flags: Int): Int {
         if (exiting || isFinishing) return 1
         val latch = CountDownLatch(1)
-        val result = AtomicInteger(1) // IDOK
+        val result = AtomicInteger(1)
         runOnUiThread {
             if (exiting || isFinishing) {
                 latch.countDown()
@@ -160,26 +326,22 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
                 .setTitle(caption.ifBlank { "Live for Speed" })
                 .setMessage(text)
                 .setCancelable(false)
-
-            val type = flags and 0x0F
-            when (type) {
-                4 -> { // MB_YESNO
+            when (flags and 0x0F) {
+                4 -> {
                     builder.setPositiveButton("Yes") { _, _ -> result.set(6); latch.countDown() }
                     builder.setNegativeButton("No") { _, _ -> result.set(7); latch.countDown() }
                 }
-                1 -> { // MB_OKCANCEL
+                1 -> {
                     builder.setPositiveButton("OK") { _, _ -> result.set(1); latch.countDown() }
                     builder.setNegativeButton("Cancel") { _, _ -> result.set(2); latch.countDown() }
                 }
-                else -> { // MB_OK
+                else -> {
                     builder.setPositiveButton("OK") { _, _ -> result.set(1); latch.countDown() }
                 }
             }
             builder.show()
         }
-        try {
-            latch.await()
-        } catch (_: InterruptedException) {}
+        try { latch.await() } catch (_: InterruptedException) {}
         return result.get()
     }
 
@@ -192,23 +354,34 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     private fun hideSystemUi() {
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let { ic ->
+                ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemUi()
     }
 
     override fun onResume() {
         super.onResume()
         hideSystemUi()
-        if (settings.steeringMode == SteeringMode.TILT && accelSensor != null) {
-            sensorManager?.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME)
-        }
+        updateSensorRegistration()
     }
 
     override fun onPause() {
@@ -217,7 +390,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     override fun onDestroy() {
-        uiHandler.removeCallbacks(fpsUpdater)
+        uiHandler.removeCallbacks(hudUpdater)
         LfsNative.listener = null
         if (started) {
             started = false
@@ -229,44 +402,58 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        AlertDialog.Builder(this)
-            .setTitle("Exit Live for Speed?")
-            .setMessage("Return to launcher? You can export diagnostic logs from the launcher screen.")
-            .setPositiveButton("Exit to Launcher") { _, _ -> exitToLauncher(null) }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showQuickMenuDialog()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (!started && !exiting) {
             val res = settings.resolution
+            val applyProfile = settings.cfgProfileDirty
             started = LfsNative.nativeStart(
                 holder.surface,
                 settings.gameDir,
                 cacheDir.absolutePath,
                 res.width,
-                res.height
+                res.height,
+                settings.graphicsProfile.id,
+                applyProfile,
+                settings.autoClutch,
+                settings.gearboxMode.id
             )
-            uiHandler.post(fpsUpdater)
+            if (started && applyProfile) {
+                settings.cfgProfileDirty = false
+            }
+            uiHandler.post(hudUpdater)
         }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        uiHandler.removeCallbacks(fpsUpdater)
+        uiHandler.removeCallbacks(hudUpdater)
         if (started) {
             started = false
-            // Immediately detach EGL surface safely so eglSwapBuffers cannot touch the destroyed ANativeWindow,
-            // then join native worker threads off the UI thread to prevent ANR.
             LfsNative.nativeDetachSurface()
             Thread { LfsNative.nativeStop() }.start()
         }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        val raw = (event.values[1] / 5.5f).coerceIn(-1f, 1f)
-        controlsView.updateTiltSteer(raw)
+        // Handle both normal landscape (ROTATION_90) and reverse landscape (ROTATION_270)!
+        val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.rotation ?: Surface.ROTATION_90
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.rotation
+        }
+        val signDir = if (rot == Surface.ROTATION_270) -1f else 1f
+        val invMul = if (settings.tiltInvert) -1f else 1f
+        val raw = ((event.values[1] * signDir * invMul) / 5.2f).coerceIn(-1.2f, 1.2f)
+        lastRawTilt = raw
+        val calibrated = (raw - tiltZeroOffset).coerceIn(-1f, 1f)
+        // Smooth low-pass filter to eliminate micro hand shake while keeping crisp turn-in
+        tiltFiltered += (calibrated - tiltFiltered) * 0.28f
+        controlsView.updateTiltSteer(tiltFiltered)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -284,7 +471,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            onBackPressed()
+            showQuickMenuDialog()
             return true
         }
         val vk = mapAndroidKeyToVk(keyCode)

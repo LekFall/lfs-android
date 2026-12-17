@@ -462,7 +462,9 @@ void Win32State::register_user32() {
         c.set_ret(1);
     });
     U("ShowCursor", 1, [this](ThunkCall& c) {
-        cursor_show_count_ += (c.arg(0) ? 1 : -1);
+        bool show = (c.arg(0) != 0);
+        cursor_show_count_ += (show ? 1 : -1);
+        cursor_visible_.store(show, std::memory_order_relaxed);
         c.set_ret(static_cast<uint32_t>(cursor_show_count_));
     });
     U("SetCursorPos", 2, [this](ThunkCall& c) {

@@ -1,26 +1,22 @@
 # STATUS.md
 
-Updated: 2026-12-17 11:30 +07 (`v0.1.0-alpha.5`)
+Updated: 2026-12-17 12:16 +07 (`v0.1.0-alpha.6`)
 
-## Done (`v0.1.0-alpha.5`)
-- **Diagnosed `alpha.4` Helio G99 FPS Drop (`3.7 -> 0.7 FPS`) via Telemetry + 2000 Hz `SIGPROF` + ARM64 TCG Audit**:
-  - Confirmed Mali-G57 GLES (`8.05 ms`), Swap (`2.32 ms`), and warm binary shader cache (`19/19` hits) were fast; **98.04%** of frame time (`656.86 ms`) was Guest CPU.
-  - Proved stationary countdown converged (`p = 0.826`, `3.7 FPS`), then green-light moving-pack physics at `3d=25` crossed `10.0 ms/tick` (`p > 1.0`), re-triggering the 100 Hz catch-up spiral (`0.7 FPS`).
-  - `SIGPROF` proved **53.6%** of Guest CPU was in C helper calls for 10 scalar x87 FP ops (`0.03%` TB compile/flush); ARM64 audit exposed 13-insn SoftMMU loads/stores splitting `tcg_optimize()`, idle FP regs, disabled cross-page TB chaining, and `BL` RAS corruption on `exit_tb`.
-- **Stage-2 Unicorn 2.0.1 ARM64 + x86-64 TCG JIT Overhaul (`scripts/patch_unicorn_jit.py`, `memory.cpp`, `cpu_unicorn.cpp`)**:
-  - Contiguous **4 GiB `PROT_NONE | MAP_NORESERVE` flat memory arena** (`uc_set_flat_mem_base`, `x28` on AArch64 / `R15` on x86-64) with zero-clobber **1-instruction `LDR/STR [x28, wAddr, UXTW]`** memory ops and full `tcg_optimize()` preservation (retains `LFS_NO_FLAT_MEM=1` SoftMMU fallback).
-  - **4 zero-clobber native hardware FP64/FP32 TCG opcodes** (`fp64_slot_op`, `fp64_flat_op`, `fp64_cmp_op`, `fp64_fist_i32`) for both AArch64 (all 25+ ARMv8.0-A encodings verified bit-for-bit with NDK `llvm-objdump`) and x86-64 SSE2, with `cpu_fpstt` as a TCG global register, full `FPU_RC_*` rounding, and exact `0x80000000`/`0x8000` indefinite on overflow/NaN.
-  - Cross-page direct TB chaining, `TB_JMP_CACHE_BITS` `12 -> 14`, AArch64 `tcg_out_goto_long` `BL -> B` fix, inline `JCC_P`/`SAHF`, and fast `helper_rep_movs_flat`/`helper_rep_stos_flat`.
-  - **Measured speedup (Linux x86-64 Xeon)**: Multi-car physics `C_tick` **`5.9–6.3 ms -> 1.84 ms`** (`p = 0.1835`, **3.3× faster than `alpha.4`**, **10.7× faster than `alpha.3`**); solo XF GTI physics **`0.54–0.59 ms/tick`** (`p = 0.054–0.059`); `3d=1` Guest CPU **`557.9 ms -> 166–173 ms`** (**3.2×**); `Rebuilding` **`~35 s -> ~20.2 s`**; Main Menu **`0.3–1.4 ms/frame`**; C helper share dropped **`58.1% -> 4.2%`** (**32.6× reduction**, 0% in inline x87).
-- **Verified Original Physics Accuracy & Regression Tests**:
-  - `test_core` **7/7 PASSED** in both Flat Arena and SoftMMU fallback (`LFS_NO_FLAT_MEM=1`), including Test 7: 10,000-tick (100 s @ 100 Hz) vehicle physics simulation — **bit-exact** vs Win32 53-bit `0x027F` double and `0.00e+00` relative drift vs 80-bit `long double`.
-  - `test_shaders` **38/38 PASSED**; `test_d3d9_modes` **ALL PASSED** (including 2 real `LFS.exe` boots).
-- **Menu Navigation, Controls & End-to-End Solo Race Verification**:
-  - Added Win32 `vk_to_scancode()`, `WM_CHAR` for special keys, and `WM_MOUSEMOVE` pre-click synthesis for reliable single-finger menu taps; added Android `KB` text input dialog (`GameActivity.kt`), 140 ms quick-key hold, fixed default LFS wheel button bits (`H-BRK=bit0`, `GEAR+=bit4`, `GEAR-=bit5`), and `p=` / `mhz=` telemetry in `jni_bridge.cpp`.
-  - Visually verified full path from first-run setup -> `Agreement` -> `Options - Controls` (`LFS Android Touch Wheel` live axes) -> **Original LFS 0.7G Main Menu** -> **Single Player lobby** -> **live Solo XF GTI cockpit race on Blackwood GP Track**.
+## Done (`v0.1.0-alpha.6` — Out-of-the-box Experience)
+- **Analyzed Real Helio G99 `alpha.5` Diagnostics (`lfs_android_diag_20261217_114425.zip`)**:
+  - Confirmed ARM64 Flat 4 GiB Arena + Native Inline FP64 TCG JIT ran cleanly on real Infinix X676C (`MT6789V/CD`, Cortex-A76, `base=0x7addec7000`, `f=1` boot `665.2 ms`, `mhz=1500`, `40` cached Mali-G57 shader binaries, user reached Main Menu/Solo with `Ply Name LekFal`, `Language Russian`, `XF GTI`).
+  - Added log rotation (`lfs_runtime_prev.log`) so quick re-launches never lose 3D driving telemetry on export.
+- **Root-Cause Control Fixes (`runtime/src/dinput8.cpp`, `runtime/src/config_migrator.cpp`)**:
+  - Fixed `GUID_RzAxis` typo (`0xE5 -> 0xE3`) so LFS automatically enumerates & maps `Brake` to `lRz` (axis 2) instead of leaving it unassigned (`-1`).
+  - Fixed DirectInput pedal polarity (`1.0f - val`: `65535 = released 0%`, `0 = pressed 100%`) across `lY` (Throttle), `lRz` (Brake), `rglSlider[0..1]` (Clutch), `lZ` (Handbrake) matching LFS's built-in `invert = 1` defaults — eliminating self-pressing 100% gas, stuck clutch, and broken brake/handbrake on clean installs with zero manual calibration.
+  - Added non-destructive `prepare_game_config()` repairing legacy broken `alpha.1..5` `LFS_Android_Touch_Wheel.con` axis/mode slots without deleting user bindings/profiles, syncing `Auto Clutch` (ON by default) and `Automatic / Manual` gearbox into `.ply` files, applying `Performance / Balanced / Quality` graphics profiles, and enabling loopback `OutGauge`.
+- **Automatic Menu ↔ Driving HUD Switching & Full Mobile UI Redesign (`win32_misc.cpp`, `MainActivity.kt`, `GameActivity.kt`, `TouchControlsView.kt`, `DeviceProfile.kt`, `SettingsStore.kt`)**:
+  - Passive zero-overhead `OutGauge`/`OutSim` decoding + Win32 `ShowCursor` tracking automatically switches between full-screen `MENU TOUCH` and clutter-free `DRIVE MODE` (with live Gear/Speed telemetry badge and compact corner `☰`/`⏸`/`CAM`).
+  - Redesigned modern minimalist LFS-styled Android launcher with hardware auto-detection (`DeviceProfileDetector`), `Performance` / `Balanced` / `Quality` profiles, real SAF file-import progress bar, and full sensitivity/deadzone/size/opacity/layout customization.
+  - Upgraded driving controls: continuous angular-delta Virtual Touch Wheel with smooth spring-back, orientation-aware (`ROTATION_90`/`270`) smoothed Tilt steering with calibration & deadzone, responsive progressive pedals, independent multitouch (`Steer + Gas + Shift/Handbrake`), `D/+` & `R/-` paddles, edge-to-edge fullscreen cutout support, and in-game loading banner.
+- **Verified End-to-End Clean-Config Driving Test & Zero Perf Regression**:
+  - `test_core` **8/8 PASSED** (both Flat Arena & SoftMMU fallback, including legacy `.con` repair, `.ply` sync, `cfg.txt` preservation, and `OutGauge`/auto-HUD); `test_shaders` **38/38 PASSED**; `test_d3d9_modes` **ALL PASSED**.
+  - Full 8-step clean-config test on unmodified `LFS.exe` verified via `OutSim` + `OutGauge`: idle `950 RPM / 0.00 km/h / thr=0.05 / brk=0.00 / cl=0.00` → `N → 1st → 2nd` → acceleration `0 → 87.14 km/h` (`>330 m` real coordinate movement `(-60.22, 111.38) → (34.62, 428.38)`) → simultaneous throttle + steering turn (`hdg -0.041 → -2.149 rad`) → full brake + handbrake to `0.00 km/h` stop → `ESC` pause auto-switch (`drv=1 → 0`). Zero CPU regression vs `alpha.5` (`0.45–0.85 ms/tick` solo).
 
-## Next Engineering Priorities
-1. **Real-Device ARM64 Validation (`v0.1.0-alpha.5`) on Infinix X676C (Helio G99 / Mali-G57 MC2)**:
-   - Verify flat 4 GiB arena + native AArch64 FP64 JIT stability, real hardware 3D FPS (`p=`, `cpu=`, `gl=`, `mhz=`), Main Menu navigation, solo driving controls, `KB` input, and AAudio playback.
-2. **Post-Hardware Polish (`v0.1.0-alpha.6`)**:
-   - Address any ARM64 edge cases or driving ergonomics discovered on real hardware; evaluate AArch64 `d8..d15` register-cached FP blocks only if multi-car 12+ AI grids still need CPU headroom.
+## Next Priorities
+1. Validate `v0.1.0-alpha.6` out-of-the-box driving & real Helio G99 FPS telemetry on Infinix X676C (`lfs_runtime.log` + `lfs_runtime_prev.log`).
