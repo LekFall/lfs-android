@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -21,11 +22,17 @@ namespace lfs {
 
 namespace {
 
-// Software DXT1 / DXT3 / DXT5 block decompressors -> RGBA8 (works on 100% of Mali/Adreno/Mesa GPUs)
-void unpack_rgb565(uint16_t c, uint8_t& r, uint8_t& g, uint8_t& b) {
+// Software DXT1 / DXT3 / DXT5 block decompressors (works on 100% of Mali/Adreno/Mesa GPUs)
+inline void unpack_rgb565(uint16_t c, uint8_t& r, uint8_t& g, uint8_t& b) {
     r = static_cast<uint8_t>(((c >> 11) & 0x1F) * 255 / 31);
     g = static_cast<uint8_t>(((c >> 5) & 0x3F) * 255 / 63);
     b = static_cast<uint8_t>((c & 0x1F) * 255 / 31);
+}
+
+inline uint16_t pack_rgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return static_cast<uint16_t>(((static_cast<uint16_t>(r) & 0xF8u) << 8) |
+                                 ((static_cast<uint16_t>(g) & 0xFCu) << 3) |
+                                 (static_cast<uint16_t>(b) >> 3));
 }
 
 void decode_dxt_color_block(const uint8_t* blk, uint8_t rgba[16][4], bool is_dxt1) {
@@ -62,6 +69,37 @@ void decode_dxt_color_block(const uint8_t* blk, uint8_t rgba[16][4], bool is_dxt
     }
 }
 
+void decode_dxt1_opaque_block_rgb565(const uint8_t* blk, uint16_t out565[16]) {
+    uint16_t c0 = blk[0] | (blk[1] << 8);
+    uint16_t c1 = blk[2] | (blk[3] << 8);
+    uint32_t bits = blk[4] | (blk[5] << 8) | (blk[6] << 16) | (blk[7] << 24);
+
+    uint8_t r0, g0, b0, r1, g1, b1;
+    unpack_rgb565(c0, r0, g0, b0);
+    unpack_rgb565(c1, r1, g1, b1);
+
+    uint16_t col[4];
+    col[0] = c0;
+    col[1] = c1;
+    if (c0 > c1) {
+        col[2] = pack_rgb565(static_cast<uint8_t>((2 * r0 + r1) / 3),
+                             static_cast<uint8_t>((2 * g0 + g1) / 3),
+                             static_cast<uint8_t>((2 * b0 + b1) / 3));
+        col[3] = pack_rgb565(static_cast<uint8_t>((r0 + 2 * r1) / 3),
+                             static_cast<uint8_t>((g0 + 2 * g1) / 3),
+                             static_cast<uint8_t>((b0 + 2 * b1) / 3));
+    } else {
+        col[2] = pack_rgb565(static_cast<uint8_t>((r0 + r1) / 2),
+                             static_cast<uint8_t>((g0 + g1) / 2),
+                             static_cast<uint8_t>((b0 + b1) / 2));
+        col[3] = 0;
+    }
+
+    for (int i = 0; i < 16; ++i) {
+        out565[i] = col[(bits >> (i * 2)) & 3];
+    }
+}
+
 void decode_dxt5_alpha_block(const uint8_t* blk, uint8_t rgba[16][4]) {
     uint8_t a0 = blk[0], a1 = blk[1];
     uint8_t alphas[8];
@@ -83,7 +121,29 @@ void decode_dxt5_alpha_block(const uint8_t* blk, uint8_t rgba[16][4]) {
     }
 }
 
-bool decode_dds_rgba(const uint8_t* data, size_t size, uint32_t& out_w, uint32_t& out_h, std::vector<uint8_t>& out_rgba) {
+bool should_cap_large_dds() {
+#ifdef __ANDROID__
+    return true;
+#else
+    static int cached = -1;
+    if (cached < 0) {
+        const char* env = std::getenv("LFS_CAP_TEX_1024");
+        cached = (env && env[0] == '1') ? 1 : 0;
+    }
+    return cached != 0;
+#endif
+}
+
+struct DecodedImage {
+    uint32_t orig_w = 0;
+    uint32_t orig_h = 0;
+    uint32_t orig_mips = 1;
+    bool is_rgb565 = false;
+    bool is_dds = false;
+    std::vector<DecodedMipLevel> mips;
+};
+
+bool decode_dds_mips(const uint8_t* data, size_t size, DecodedImage& out) {
     if (size < 128 || std::memcmp(data, "DDS ", 4) != 0) return false;
 
     auto rd32 = [&](size_t off) -> uint32_t {
@@ -92,8 +152,9 @@ bool decode_dds_rgba(const uint8_t* data, size_t size, uint32_t& out_w, uint32_t
         return v;
     };
 
-    out_h = rd32(12);
-    out_w = rd32(16);
+    uint32_t h0       = rd32(12);
+    uint32_t w0       = rd32(16);
+    uint32_t mip_cnt  = std::max<uint32_t>(1, rd32(28));
     uint32_t pf_flags = rd32(80);
     uint32_t fourcc   = rd32(84);
     uint32_t rgb_bits = rd32(88);
@@ -102,8 +163,14 @@ bool decode_dds_rgba(const uint8_t* data, size_t size, uint32_t& out_w, uint32_t
     uint32_t b_mask   = rd32(100);
     uint32_t a_mask   = rd32(104);
 
-    if (out_w == 0 || out_h == 0 || out_w > 8192 || out_h > 8192) return false;
-    out_rgba.assign(static_cast<size_t>(out_w) * out_h * 4, 255);
+    if (w0 == 0 || h0 == 0 || w0 > 8192 || h0 > 8192) return false;
+    out.orig_w = w0;
+    out.orig_h = h0;
+    out.orig_mips = mip_cnt;
+    out.is_dds = true;
+    out.is_rgb565 = false;
+    out.mips.clear();
+
     const uint8_t* src = data + 128;
     size_t rem = size - 128;
 
@@ -114,43 +181,128 @@ bool decode_dds_rgba(const uint8_t* data, size_t size, uint32_t& out_w, uint32_t
         else if (fourcc == 0x35545844) mode = 5; // DXT5
         else return false;
 
-        uint32_t bw = (out_w + 3) / 4;
-        uint32_t bh = (out_h + 3) / 4;
         size_t blk_bytes = (mode == 1) ? 8 : 16;
-        if (rem < static_cast<size_t>(bw) * bh * blk_bytes) return false;
 
-        for (uint32_t by = 0; by < bh; ++by) {
-            for (uint32_t bx = 0; bx < bw; ++bx) {
-                const uint8_t* blk = src + (static_cast<size_t>(by) * bw + bx) * blk_bytes;
-                uint8_t px[16][4];
-                if (mode == 1) {
-                    decode_dxt_color_block(blk, px, true);
-                } else if (mode == 3) {
-                    decode_dxt_color_block(blk + 8, px, false);
-                    for (int i = 0; i < 8; ++i) {
-                        px[i * 2 + 0][3] = static_cast<uint8_t>((blk[i] & 0x0F) * 17);
-                        px[i * 2 + 1][3] = static_cast<uint8_t>(((blk[i] >> 4) & 0x0F) * 17);
-                    }
-                } else {
-                    decode_dxt_color_block(blk + 8, px, false);
-                    decode_dxt5_alpha_block(blk, px);
-                }
-                for (int py = 0; py < 4; ++py) {
-                    uint32_t y = by * 4 + py;
-                    if (y >= out_h) continue;
-                    for (int px_i = 0; px_i < 4; ++px_i) {
-                        uint32_t x = bx * 4 + px_i;
-                        if (x >= out_w) continue;
-                        uint8_t* dst = &out_rgba[(static_cast<size_t>(y) * out_w + x) * 4];
-                        std::memcpy(dst, px[py * 4 + px_i], 4);
+        // Collect all valid mip slices in the file
+        struct RawMip {
+            uint32_t w, h;
+            const uint8_t* ptr;
+            size_t bytes;
+        };
+        std::vector<RawMip> raw_mips;
+        uint32_t mw = w0, mh = h0;
+        const uint8_t* cur = src;
+        size_t left = rem;
+        for (uint32_t m = 0; m < mip_cnt; ++m) {
+            uint32_t bw = (mw + 3) / 4;
+            uint32_t bh = (mh + 3) / 4;
+            size_t mbytes = static_cast<size_t>(bw) * bh * blk_bytes;
+            if (left < mbytes) break;
+            raw_mips.push_back(RawMip{mw, mh, cur, mbytes});
+            cur += mbytes;
+            left -= mbytes;
+            if (mw == 1 && mh == 1) break;
+            mw = std::max<uint32_t>(1, mw >> 1);
+            mh = std::max<uint32_t>(1, mh >> 1);
+        }
+        if (raw_mips.empty()) return false;
+
+        // On Android (or LFS_CAP_TEX_1024=1), start >=2048x2048 DDS textures at mip 1 (1024x1024)
+        // to cut VRAM footprint & load time by 4x (8x combined with RGB565 on opaque DXT1!).
+        size_t start_mip = 0;
+        if (should_cap_large_dds() && (w0 >= 2048 || h0 >= 2048) && raw_mips.size() >= 2) {
+            start_mip = 1;
+        }
+
+        // Check whether DXT1 texture has zero punch-through transparent pixels:
+        // In DXT1, a block has transparent pixels iff c0 <= c1 AND any 2-bit index == 3.
+        // Solid-color blocks (especially in small mips) often emit c0 == c1 with bits == 0!
+        bool opaque_dxt1_565 = (mode == 1);
+        if (opaque_dxt1_565) {
+            for (size_t mi = start_mip; mi < raw_mips.size() && opaque_dxt1_565; ++mi) {
+                const auto& rm = raw_mips[mi];
+                size_t nblks = rm.bytes / 8;
+                for (size_t bi = 0; bi < nblks; ++bi) {
+                    const uint8_t* blk = rm.ptr + bi * 8;
+                    uint16_t c0 = blk[0] | (blk[1] << 8);
+                    uint16_t c1 = blk[2] | (blk[3] << 8);
+                    if (c0 <= c1) {
+                        uint32_t bits = blk[4] | (blk[5] << 8) | (blk[6] << 16) | (blk[7] << 24);
+                        if (((bits & (bits >> 1)) & 0x55555555u) != 0) {
+                            opaque_dxt1_565 = false;
+                            break;
+                        }
                     }
                 }
             }
         }
-        return true;
+        out.is_rgb565 = opaque_dxt1_565;
+        out.mips.reserve(raw_mips.size() - start_mip);
+
+        for (size_t mi = start_mip; mi < raw_mips.size(); ++mi) {
+            const auto& rm = raw_mips[mi];
+            DecodedMipLevel lv;
+            lv.w = rm.w;
+            lv.h = rm.h;
+            uint32_t bw = (rm.w + 3) / 4;
+            uint32_t bh = (rm.h + 3) / 4;
+
+            if (opaque_dxt1_565) {
+                lv.pixels.resize(static_cast<size_t>(rm.w) * rm.h * 2);
+                auto* dst565 = reinterpret_cast<uint16_t*>(lv.pixels.data());
+                for (uint32_t by = 0; by < bh; ++by) {
+                    for (uint32_t bx = 0; bx < bw; ++bx) {
+                        const uint8_t* blk = rm.ptr + (static_cast<size_t>(by) * bw + bx) * 8;
+                        uint16_t px565[16];
+                        decode_dxt1_opaque_block_rgb565(blk, px565);
+                        for (uint32_t py = 0; py < 4; ++py) {
+                            uint32_t y = by * 4 + py;
+                            if (y >= rm.h) continue;
+                            for (uint32_t px_i = 0; px_i < 4; ++px_i) {
+                                uint32_t x = bx * 4 + px_i;
+                                if (x >= rm.w) continue;
+                                dst565[static_cast<size_t>(y) * rm.w + x] = px565[py * 4 + px_i];
+                            }
+                        }
+                    }
+                }
+            } else {
+                lv.pixels.assign(static_cast<size_t>(rm.w) * rm.h * 4, 255);
+                for (uint32_t by = 0; by < bh; ++by) {
+                    for (uint32_t bx = 0; bx < bw; ++bx) {
+                        const uint8_t* blk = rm.ptr + (static_cast<size_t>(by) * bw + bx) * blk_bytes;
+                        uint8_t px[16][4];
+                        if (mode == 1) {
+                            decode_dxt_color_block(blk, px, true);
+                        } else if (mode == 3) {
+                            decode_dxt_color_block(blk + 8, px, false);
+                            for (int i = 0; i < 8; ++i) {
+                                px[i * 2 + 0][3] = static_cast<uint8_t>((blk[i] & 0x0F) * 17);
+                                px[i * 2 + 1][3] = static_cast<uint8_t>(((blk[i] >> 4) & 0x0F) * 17);
+                            }
+                        } else {
+                            decode_dxt_color_block(blk + 8, px, false);
+                            decode_dxt5_alpha_block(blk, px);
+                        }
+                        for (uint32_t py = 0; py < 4; ++py) {
+                            uint32_t y = by * 4 + py;
+                            if (y >= rm.h) continue;
+                            for (uint32_t px_i = 0; px_i < 4; ++px_i) {
+                                uint32_t x = bx * 4 + px_i;
+                                if (x >= rm.w) continue;
+                                uint8_t* dst = &lv.pixels[(static_cast<size_t>(y) * rm.w + x) * 4];
+                                std::memcpy(dst, px[py * 4 + px_i], 4);
+                            }
+                        }
+                    }
+                }
+            }
+            out.mips.push_back(std::move(lv));
+        }
+        return !out.mips.empty();
     }
 
-    // Uncompressed RGB / RGBA / L8
+    // Uncompressed RGB / RGBA / L8 (decode mip chain if present)
     auto extract_chan = [](uint32_t px, uint32_t mask) -> uint8_t {
         if (!mask) return 255;
         uint32_t shift = 0;
@@ -161,38 +313,63 @@ bool decode_dds_rgba(const uint8_t* data, size_t size, uint32_t& out_w, uint32_t
     };
 
     uint32_t bpp = rgb_bits / 8;
-    if (bpp == 0 || rem < static_cast<size_t>(out_w) * out_h * bpp) return false;
-    for (uint32_t y = 0; y < out_h; ++y) {
-        for (uint32_t x = 0; x < out_w; ++x) {
-            const uint8_t* p = src + (static_cast<size_t>(y) * out_w + x) * bpp;
-            uint32_t v = 0;
-            std::memcpy(&v, p, std::min<uint32_t>(bpp, 4));
-            uint8_t* dst = &out_rgba[(static_cast<size_t>(y) * out_w + x) * 4];
-            if (bpp == 1) {
-                dst[0] = dst[1] = dst[2] = p[0];
-                dst[3] = 255;
-            } else {
-                dst[0] = extract_chan(v, r_mask ? r_mask : 0x00FF0000);
-                dst[1] = extract_chan(v, g_mask ? g_mask : 0x0000FF00);
-                dst[2] = extract_chan(v, b_mask ? b_mask : 0x000000FF);
-                dst[3] = a_mask ? extract_chan(v, a_mask) : 255;
+    if (bpp == 0) return false;
+    uint32_t mw = w0, mh = h0;
+    const uint8_t* cur = src;
+    size_t left = rem;
+    for (uint32_t m = 0; m < mip_cnt; ++m) {
+        size_t mbytes = static_cast<size_t>(mw) * mh * bpp;
+        if (left < mbytes) break;
+        DecodedMipLevel lv;
+        lv.w = mw;
+        lv.h = mh;
+        lv.pixels.resize(static_cast<size_t>(mw) * mh * 4);
+        for (uint32_t y = 0; y < mh; ++y) {
+            for (uint32_t x = 0; x < mw; ++x) {
+                const uint8_t* p = cur + (static_cast<size_t>(y) * mw + x) * bpp;
+                uint32_t v = 0;
+                std::memcpy(&v, p, std::min<uint32_t>(bpp, 4));
+                uint8_t* dst = &lv.pixels[(static_cast<size_t>(y) * mw + x) * 4];
+                if (bpp == 1) {
+                    dst[0] = dst[1] = dst[2] = p[0];
+                    dst[3] = 255;
+                } else {
+                    dst[0] = extract_chan(v, r_mask ? r_mask : 0x00FF0000);
+                    dst[1] = extract_chan(v, g_mask ? g_mask : 0x0000FF00);
+                    dst[2] = extract_chan(v, b_mask ? b_mask : 0x000000FF);
+                    dst[3] = a_mask ? extract_chan(v, a_mask) : 255;
+                }
             }
         }
+        out.mips.push_back(std::move(lv));
+        cur += mbytes;
+        left -= mbytes;
+        if (mw == 1 && mh == 1) break;
+        mw = std::max<uint32_t>(1, mw >> 1);
+        mh = std::max<uint32_t>(1, mh >> 1);
     }
-    return true;
+    return !out.mips.empty();
 }
 
-bool decode_image_bytes(const uint8_t* data, size_t size, uint32_t& out_w, uint32_t& out_h, std::vector<uint8_t>& out_rgba) {
+bool decode_image_bytes(const uint8_t* data, size_t size, DecodedImage& out) {
     if (size >= 128 && std::memcmp(data, "DDS ", 4) == 0) {
-        return decode_dds_rgba(data, size, out_w, out_h, out_rgba);
+        return decode_dds_mips(data, size, out);
     }
     int w = 0, h = 0, comp = 0;
     stbi_uc* img = stbi_load_from_memory(data, static_cast<int>(size), &w, &h, &comp, 4);
     if (!img) return false;
-    out_w = static_cast<uint32_t>(w);
-    out_h = static_cast<uint32_t>(h);
-    out_rgba.assign(img, img + static_cast<size_t>(w) * h * 4);
+    out.orig_w = static_cast<uint32_t>(w);
+    out.orig_h = static_cast<uint32_t>(h);
+    out.orig_mips = 1;
+    out.is_rgb565 = false;
+    out.is_dds = false;
+    DecodedMipLevel lv;
+    lv.w = out.orig_w;
+    lv.h = out.orig_h;
+    lv.pixels.assign(img, img + static_cast<size_t>(w) * h * 4);
     stbi_image_free(img);
+    out.mips.clear();
+    out.mips.push_back(std::move(lv));
     return true;
 }
 
@@ -274,7 +451,9 @@ void D3d9Backend::register_d3dx9() {
             return;
         }
 
-        // Pack binary shader blob: magic 'LFSS' (4) | stage (4) | num_samplers (4) | samplers | glsl_len (4) | glsl
+        // Pack binary shader blob v2:
+        // magic 'LFS2' | stage | varying_mask | const_reg_start | const_reg_count |
+        // num_samplers | samplers... | glsl | glsl_alpha_test
         std::vector<uint8_t> blob;
         auto put32 = [&](uint32_t v) {
             uint8_t b[4]; std::memcpy(b, &v, 4); blob.insert(blob.end(), b, b + 4);
@@ -283,14 +462,18 @@ void D3d9Backend::register_d3dx9() {
             put32(static_cast<uint32_t>(s.size()));
             blob.insert(blob.end(), s.begin(), s.end());
         };
-        put32(0x5353464Cu); // 'LFSS'
+        put32(0x3253464Cu); // 'LFS2'
         put32(stage == ShaderStage::Pixel ? 1u : 0u);
+        put32(res.varying_mask);
+        put32(res.const_reg_start);
+        put32(res.const_reg_count);
         put32(static_cast<uint32_t>(res.samplers.size()));
         for (const auto& s : res.samplers) {
             put_str(s.first);
             put32(static_cast<uint32_t>(s.second));
         }
         put_str(res.glsl);
+        put_str(res.glsl_alpha_test);
 
         uint32_t buf_va = create_d3dx_buffer(blob.data(), static_cast<uint32_t>(blob.size()));
         if (pp_shader) c.mem.write<uint32_t>(pp_shader, buf_va);
@@ -306,32 +489,29 @@ void D3d9Backend::register_d3dx9() {
         c.set_ret(tex_va ? 0u : 0x80004005u);
     });
 
-    // Helper for loading textures from bytes
+    // Helper for loading textures from bytes (full DDS mip chain + opaque DXT1 RGB565 + Android 2048px cap)
     auto create_tex_from_bytes = [this](ThunkCall& c, const uint8_t* data, size_t len,
                                         uint32_t p_src_info_va, uint32_t pp_tex_va, uint32_t usage) {
-        uint32_t w = 0, h = 0;
-        std::vector<uint8_t> rgba;
-        if (!decode_image_bytes(data, len, w, h, rgba)) {
+        DecodedImage img;
+        if (!decode_image_bytes(data, len, img)) {
             c.set_ret(0x88760B59u); // D3DXERR_INVALIDDATA
             return;
         }
         if (p_src_info_va && c.mem.to_host(p_src_info_va, 28)) {
-            c.mem.write<uint32_t>(p_src_info_va + 0, w);
-            c.mem.write<uint32_t>(p_src_info_va + 4, h);
+            c.mem.write<uint32_t>(p_src_info_va + 0, img.orig_w);
+            c.mem.write<uint32_t>(p_src_info_va + 4, img.orig_h);
             c.mem.write<uint32_t>(p_src_info_va + 8, 1);  // Depth
-            c.mem.write<uint32_t>(p_src_info_va + 12, 1); // MipLevels
-            c.mem.write<uint32_t>(p_src_info_va + 16, 21);// D3DFMT_A8R8G8B8
+            c.mem.write<uint32_t>(p_src_info_va + 12, static_cast<uint32_t>(img.mips.size())); // MipLevels
+            c.mem.write<uint32_t>(p_src_info_va + 16, img.is_rgb565 ? 23u : 21u); // R5G6B5 or A8R8G8B8
             c.mem.write<uint32_t>(p_src_info_va + 20, 3); // D3DRTYPE_TEXTURE
-            c.mem.write<uint32_t>(p_src_info_va + 24, 4); // D3DXIFF_DDS
+            c.mem.write<uint32_t>(p_src_info_va + 24, img.is_dds ? 4u : 3u); // D3DXIFF_DDS / PNG
         }
-        uint32_t tex_va = upload_rgba_texture(w, h, rgba.data(), usage);
+        uint32_t tex_va = upload_mipmapped_texture(img.mips, img.is_rgb565, usage);
         if (pp_tex_va) c.mem.write<uint32_t>(pp_tex_va, tex_va);
         c.set_ret(tex_va ? 0u : 0x80004005u);
     };
 
-    // D3DXCreateTextureFromFileExA (14 args):
-    // pDevice(0), pSrcFile(1), Width(2), Height(3), MipLevels(4), Usage(5), Format(6), Pool(7),
-    // Filter(8), MipFilter(9), ColorKey(10), pSrcInfo(11), pPalette(12), ppTexture(13)
+    // D3DXCreateTextureFromFileExA (14 args)
     X("D3DXCreateTextureFromFileExA", 14, [this, create_tex_from_bytes](ThunkCall& c) {
         std::string host_path = win32_.resolve_path(c.arg_cstr(1));
         std::ifstream ifs(host_path, std::ios::binary | std::ios::ate);
@@ -343,9 +523,7 @@ void D3d9Backend::register_d3dx9() {
         create_tex_from_bytes(c, buf.data(), buf.size(), c.arg(11), c.arg(13), c.arg(5));
     });
 
-    // D3DXCreateTextureFromFileInMemoryEx (15 args):
-    // pDevice(0), pSrcData(1), SrcDataSize(2), Width(3), Height(4), MipLevels(5), Usage(6), Format(7),
-    // Pool(8), Filter(9), MipFilter(10), ColorKey(11), pSrcInfo(12), pPalette(13), ppTexture(14)
+    // D3DXCreateTextureFromFileInMemoryEx (15 args)
     X("D3DXCreateTextureFromFileInMemoryEx", 15, [create_tex_from_bytes](ThunkCall& c) {
         uint32_t data_va = c.arg(1), sz = c.arg(2);
         const auto* ptr = static_cast<const uint8_t*>(c.mem.to_host(data_va, sz));
