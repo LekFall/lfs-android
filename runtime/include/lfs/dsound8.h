@@ -63,6 +63,7 @@ private:
 
     mutable std::mutex mtx_;
     std::unordered_map<uint32_t, std::unique_ptr<DsBufferObj>> buffers_;
+    std::vector<float> mix_accum_; // Pre-allocated RT-safe audio mix buffer (no heap alloc in AAudio callback)
 
     std::atomic<bool> mixer_running_{false};
     std::thread mixer_thread_;

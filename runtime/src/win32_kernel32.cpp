@@ -865,6 +865,7 @@ void Win32State::register_kernel32() {
         {
             std::lock_guard<std::mutex> lock(mtx_);
             threads_.push_back(th);
+            has_worker_threads_.store(true, std::memory_order_release);
         }
         Win32Handle wh;
         wh.kind = HandleKind::Thread;
@@ -907,13 +908,22 @@ void Win32State::register_kernel32() {
         if (!ptr) ptr = std::make_unique<std::recursive_mutex>();
         return *ptr;
     };
-    K("InitializeCriticalSection", 1, [get_cs](ThunkCall& c) { (void)get_cs(c.arg(0)); });
+    K("InitializeCriticalSection", 1, [this, get_cs](ThunkCall& c) {
+        if (has_worker_threads_.load(std::memory_order_acquire)) (void)get_cs(c.arg(0));
+    });
     K("DeleteCriticalSection", 1, [this](ThunkCall& c) {
+        if (!has_worker_threads_.load(std::memory_order_acquire)) return;
         std::lock_guard<std::mutex> lock(mtx_);
         crit_secs_.erase(c.arg(0));
     });
-    K("EnterCriticalSection", 1, [get_cs](ThunkCall& c) { get_cs(c.arg(0)).lock(); });
-    K("LeaveCriticalSection", 1, [get_cs](ThunkCall& c) { get_cs(c.arg(0)).unlock(); });
+    K("EnterCriticalSection", 1, [this, get_cs](ThunkCall& c) {
+        if (!has_worker_threads_.load(std::memory_order_acquire)) return;
+        get_cs(c.arg(0)).lock();
+    });
+    K("LeaveCriticalSection", 1, [this, get_cs](ThunkCall& c) {
+        if (!has_worker_threads_.load(std::memory_order_acquire)) return;
+        get_cs(c.arg(0)).unlock();
+    });
 
     K("CreateEventA", 4, [this](ThunkCall& c) {
         auto ev = std::make_shared<Win32Event>();

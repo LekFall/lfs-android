@@ -61,7 +61,8 @@ ThunkTable::ThunkTable(GuestMemory& mem) : mem_(mem) {}
 
 bool ThunkTable::init() {
     std::lock_guard<std::mutex> lock(mtx_);
-    entries_.clear();
+    entries_ = std::make_unique<ThunkEntry[]>(MAX_SLOTS);
+    count_.store(0, std::memory_order_relaxed);
     by_name_.clear();
 
     // Slot 0: RETURN_SENTINEL (`NOP; NOP; ...`)
@@ -70,11 +71,11 @@ bool ThunkTable::init() {
     if (!p) return false;
     std::memset(p, 0x90, SLOT_SIZE);
 
-    ThunkEntry sentinel;
+    ThunkEntry& sentinel = entries_[0];
     sentinel.id = 0;
     sentinel.guest_addr = addr;
     sentinel.name = "<RETURN_SENTINEL>";
-    entries_.push_back(std::move(sentinel));
+    count_.store(1, std::memory_order_release);
     return true;
 }
 
@@ -110,7 +111,11 @@ uint32_t ThunkTable::register_thunk(const std::string& name,
         return e.guest_addr;
     }
 
-    uint32_t id = static_cast<uint32_t>(entries_.size());
+    uint32_t id = count_.load(std::memory_order_relaxed);
+    if (id >= MAX_SLOTS) {
+        std::fprintf(stderr, "[ThunkTable] Out of thunk slots registering %s\n", name.c_str());
+        return 0;
+    }
     uint32_t addr = GuestMemory::THUNK_BASE + id * SLOT_SIZE;
     uint8_t* p = static_cast<uint8_t*>(mem_.to_host(addr, SLOT_SIZE));
     if (!p) {
@@ -128,7 +133,7 @@ uint32_t ThunkTable::register_thunk(const std::string& name,
         p[2] = static_cast<uint8_t>((cleanup >> 8) & 0xFF);
     }
 
-    ThunkEntry e;
+    ThunkEntry& e = entries_[id];
     e.id = id;
     e.guest_addr = addr;
     e.name = name;
@@ -136,8 +141,8 @@ uint32_t ThunkTable::register_thunk(const std::string& name,
     e.may_callback = may_callback;
     e.handler = std::move(handler);
 
-    entries_.push_back(std::move(e));
     by_name_[name] = id;
+    count_.store(id + 1, std::memory_order_release);
     return addr;
 }
 
@@ -171,8 +176,8 @@ const ThunkEntry* ThunkTable::get_by_addr(uint32_t guest_addr) const {
 }
 
 const ThunkEntry* ThunkTable::get_by_id(uint32_t id) const {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (id >= entries_.size()) return nullptr;
+    // Lock-free hot path: entries_ has fixed storage and count_ uses release/acquire.
+    if (id >= count_.load(std::memory_order_acquire) || !entries_) return nullptr;
     return &entries_[id];
 }
 

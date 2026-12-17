@@ -4,11 +4,15 @@
 #include <GLES3/gl3.h>
 #include "stb/stb_image_write.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace lfs;
@@ -80,31 +84,51 @@ struct HeadlessEgl {
 int main(int argc, char** argv) {
     std::string game_dir = "work/LFS_run";
     std::string out_dir = "work/frames";
+    std::string cache_dir;
     std::string cmdline = "C:\\LFS\\LFS.exe";
     uint32_t max_frames = 1500;
     uint32_t stop_after_3d = 10;
     uint32_t width = 960, height = 540;
+    bool save_pngs = true;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--game-dir" && i + 1 < argc) game_dir = argv[++i];
         else if (a == "--out-dir" && i + 1 < argc) out_dir = argv[++i];
+        else if (a == "--cache-dir" && i + 1 < argc) cache_dir = argv[++i];
         else if (a == "--cmdline" && i + 1 < argc) cmdline = argv[++i];
         else if (a == "--frames" && i + 1 < argc) max_frames = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (a == "--stop-after-3d" && i + 1 < argc) stop_after_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (a == "--width" && i + 1 < argc) width = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (a == "--height" && i + 1 < argc) height = static_cast<uint32_t>(std::atoi(argv[++i]));
+        else if (a == "--no-png") save_pngs = false;
     }
+
+    auto read_rss_mb = []() -> double {
+        std::ifstream f("/proc/self/statm");
+        long total_pages = 0, rss_pages = 0;
+        if (f >> total_pages >> rss_pages) {
+            long ps = sysconf(_SC_PAGESIZE);
+            return static_cast<double>(rss_pages) * static_cast<double>(ps) / (1024.0 * 1024.0);
+        }
+        return 0.0;
+    };
 
     HeadlessEgl egl;
     LfsRuntime rt;
     auto t0 = std::chrono::steady_clock::now();
+    auto last_frame_tp = t0;
+    std::atomic<uint64_t> last_present_ms{0};
+    std::atomic<bool> wd_stop{false};
+    uint64_t last_thunk_ns = 0;
+    uint64_t last_thunks = 0;
     uint32_t frames_3d = 0;
 
     HostPlatform plat;
     plat.screen_width = width;
     plat.screen_height = height;
     plat.game_dir = game_dir;
+    plat.cache_dir = cache_dir;
     plat.init_gl = [&](uint32_t w, uint32_t h) {
         return egl.init(w, h);
     };
@@ -112,16 +136,40 @@ int main(int argc, char** argv) {
         eglSwapBuffers(egl.dpy, egl.surf);
     };
     plat.on_frame_presented = [&](uint32_t frame) {
+        auto now = std::chrono::steady_clock::now();
+        last_present_ms.store(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count()),
+            std::memory_order_relaxed);
+        double wall_ms = std::chrono::duration<double, std::milli>(now - last_frame_tp).count();
+        last_frame_tp = now;
+
+        uint64_t cur_thunk_ns = rt.thunk_time_ns();
+        double thunk_ms = static_cast<double>(cur_thunk_ns - last_thunk_ns) / 1e6;
+        last_thunk_ns = cur_thunk_ns;
+
+        uint64_t cur_thunks = rt.thunk_calls();
+        uint64_t dthunks = cur_thunks - last_thunks;
+        last_thunks = cur_thunks;
+
+        D3d9FrameStats st = rt.last_frame_stats();
+        double guest_cpu_ms = std::max(0.0, wall_ms - thunk_ms);
+
         uint64_t sd = rt.shader_draws();
         if (sd > 0) ++frames_3d;
         if (frame <= 5 || (frame % 50 == 0) || frames_3d > 0 || frame == max_frames) {
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::steady_clock::now() - t0).count();
-            std::fprintf(stderr, "[RUNNER] Frame %u (3d=%u, sdraws=%llu) at %lld ms (thunks=%llu)\n",
-                         frame, frames_3d, static_cast<unsigned long long>(sd),
-                         static_cast<long long>(ms), static_cast<unsigned long long>(rt.thunk_calls()));
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
+            std::fprintf(stderr,
+                "[TELEM] f=%u (3d=%u) t=%lldms wall=%.1fms cpu=%.1fms thunk=%.1fms(n=%llu) "
+                "gl=%.1fms buf=%.1fKB(%u) link=%.1fms(hit=%u,miss=%u) swap=%.1fms "
+                "draws=%u(sh=%u) fbo=%u tex=%.1fMB rss=%.1fMB\n",
+                frame, frames_3d, static_cast<long long>(ms), wall_ms, guest_cpu_ms, thunk_ms,
+                static_cast<unsigned long long>(dthunks),
+                st.gl_draw_ms, static_cast<double>(st.gl_bufdata_bytes) / 1024.0, st.gl_bufdata_calls,
+                st.gl_link_ms, st.cache_hits, st.cache_misses, st.swap_ms,
+                st.draws, st.shader_draws, st.fbo_switches,
+                static_cast<double>(st.tex_vram_bytes) / (1024.0 * 1024.0), read_rss_mb());
         }
-        if (frames_3d == 1 || frames_3d == 3 || frames_3d == stop_after_3d || frame == max_frames) {
+        if (save_pngs && (frames_3d == 1 || frames_3d == 3 || frames_3d == 5 || frames_3d == stop_after_3d || frame == max_frames)) {
             char buf[256];
             if (frames_3d > 0) std::snprintf(buf, sizeof(buf), "%s/frame_3d_%03u.png", out_dir.c_str(), frames_3d);
             else std::snprintf(buf, sizeof(buf), "%s/frame_%03u.png", out_dir.c_str(), frame);
@@ -142,7 +190,27 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::thread wd([&]() {
+        while (!wd_stop.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            if (wd_stop.load(std::memory_order_relaxed)) break;
+            uint64_t now_ms = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+            uint64_t lp = last_present_ms.load(std::memory_order_relaxed);
+            if (now_ms > lp + 5000) {
+                std::fprintf(stderr, "[WD] STALL %llus f=%u draws=%u thunks=%llu last=%s vs=%u ps=%u rss=%.1fMB\n",
+                             static_cast<unsigned long long>((now_ms - lp) / 1000),
+                             rt.frames_presented(), rt.cur_frame_draws(),
+                             static_cast<unsigned long long>(rt.thunk_calls()),
+                             rt.last_thunk_name().c_str(), rt.last_vs_id(), rt.last_ps_id(), read_rss_mb());
+                std::fflush(stderr);
+            }
+        }
+    });
+
     bool ok = rt.run();
+    wd_stop.store(true, std::memory_order_relaxed);
+    if (wd.joinable()) wd.join();
     std::fprintf(stderr, "[RUNNER] Finished: ok=%d frames=%u thunks=%llu\n",
                  ok ? 1 : 0, rt.frames_presented(), static_cast<unsigned long long>(rt.thunk_calls()));
     rt.shutdown();

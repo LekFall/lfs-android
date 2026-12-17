@@ -39,7 +39,12 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
             if (started && !exiting) {
                 val fps = LfsNative.nativeGetFps()
                 val frames = LfsNative.nativeGetFrames()
-                controlsView.hudFpsText = String.format("%.1f FPS  #%d", fps, frames)
+                val stall = LfsNative.nativeGetStallSeconds()
+                controlsView.hudFpsText = if (stall >= 3) {
+                    String.format("STALL %ds  #%d", stall, frames)
+                } else {
+                    String.format("%.1f FPS  #%d", fps, frames)
+                }
                 uiHandler.postDelayed(this, 500)
             }
         }
@@ -179,7 +184,8 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         LfsNative.listener = null
         if (started) {
             started = false
-            LfsNative.nativeStop()
+            LfsNative.nativeDetachSurface()
+            Thread { LfsNative.nativeStop() }.start()
         }
         super.onDestroy()
     }
@@ -214,7 +220,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         uiHandler.removeCallbacks(fpsUpdater)
         if (started) {
             started = false
-            LfsNative.nativeStop()
+            // Immediately detach EGL surface safely so eglSwapBuffers cannot touch the destroyed ANativeWindow,
+            // then join native worker threads off the UI thread to prevent ANR.
+            LfsNative.nativeDetachSurface()
+            Thread { LfsNative.nativeStop() }.start()
         }
     }
 

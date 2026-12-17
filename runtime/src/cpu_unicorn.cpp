@@ -4,6 +4,7 @@
 
 #include <unicorn/unicorn.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -215,7 +216,12 @@ public:
                 uint32_t ret_addr = mem_.read<uint32_t>(esp);
 
                 ThunkCall call{*this, mem_, esp, ret_addr};
+                last_thunk_id_.store(entry->id, std::memory_order_relaxed);
+                auto t0 = std::chrono::steady_clock::now();
                 entry->handler(call);
+                auto dt = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now() - t0).count();
+                thunk_time_ns_.fetch_add(static_cast<uint64_t>(dt > 0 ? dt : 0), std::memory_order_relaxed);
 
                 if (stop_requested_.load(std::memory_order_relaxed)) {
                     return true;
@@ -303,6 +309,14 @@ public:
         return thunk_calls_.load(std::memory_order_relaxed);
     }
 
+    uint64_t thunk_time_ns() const override {
+        return thunk_time_ns_.load(std::memory_order_relaxed);
+    }
+
+    uint32_t last_thunk_id() const override {
+        return last_thunk_id_.load(std::memory_order_relaxed);
+    }
+
     void dump_regs() const override {
         uint32_t eip = get_reg(Reg32::EIP);
         uint32_t esp = get_reg(Reg32::ESP);
@@ -327,6 +341,7 @@ private:
         if (!entry || !entry->handler) return;
 
         self->thunk_calls_.fetch_add(1, std::memory_order_relaxed);
+        self->last_thunk_id_.store(entry->id, std::memory_order_relaxed);
 
         if (entry->may_callback) {
             // Stop Unicorn cleanly so the outer loop can execute nested call_stdcall() safely
@@ -338,7 +353,11 @@ private:
         uint32_t esp = self->get_reg(Reg32::ESP);
         uint32_t ret_addr = self->mem_.read<uint32_t>(esp);
         ThunkCall call{*self, self->mem_, esp, ret_addr};
+        auto t0 = std::chrono::steady_clock::now();
         entry->handler(call);
+        auto dt = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::steady_clock::now() - t0).count();
+        self->thunk_time_ns_.fetch_add(static_cast<uint64_t>(dt > 0 ? dt : 0), std::memory_order_relaxed);
         // Unicorn now immediately executes the `RET imm16` instruction at `address`!
     }
 
@@ -366,6 +385,8 @@ private:
     std::atomic<bool> stop_requested_{false};
     std::atomic<uint32_t> exit_code_{0};
     std::atomic<uint64_t> thunk_calls_{0};
+    std::atomic<uint64_t> thunk_time_ns_{0};
+    std::atomic<uint32_t> last_thunk_id_{0};
 };
 
 } // namespace

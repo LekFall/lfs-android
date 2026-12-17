@@ -33,6 +33,8 @@ object LfsNative {
         height: Int
     ): Boolean
 
+    external fun nativeDetachSurface()
+
     external fun nativeStop()
 
     external fun nativeUpdateControls(
@@ -52,4 +54,6 @@ object LfsNative {
     external fun nativeGetFps(): Float
 
     external fun nativeGetFrames(): Int
+
+    external fun nativeGetStallSeconds(): Int
 }

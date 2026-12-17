@@ -46,7 +46,13 @@ uint32_t DirectSound8Backend::alloc_com_obj(uint32_t vtable_va, uint32_t host_id
 
 void DirectSound8Backend::mix_audio(int16_t* out_stereo, size_t frame_count) {
     constexpr double OUT_RATE = 44100.0;
-    std::vector<float> accum(frame_count * 2, 0.0f);
+    size_t samples = frame_count * 2;
+    if (mix_accum_.size() < samples) {
+        mix_accum_.resize(samples, 0.0f);
+    } else {
+        std::fill_n(mix_accum_.data(), samples, 0.0f);
+    }
+    float* accum = mix_accum_.data();
 
     std::lock_guard<std::mutex> lock(mtx_);
     for (auto& kv : buffers_) {
@@ -105,6 +111,7 @@ void DirectSound8Backend::mix_audio(int16_t* out_stereo, size_t frame_count) {
 }
 
 bool DirectSound8Backend::init() {
+    mix_accum_.assign(4096 * 2, 0.0f);
     using M = std::tuple<std::string, uint16_t, std::function<void(ThunkCall&)>, bool>;
     auto ok = [](ThunkCall& c) { c.set_ret(0); };
     auto ref1 = [](ThunkCall& c) { c.set_ret(1); };
@@ -344,6 +351,7 @@ bool DirectSound8Backend::init() {
             if (!orig) { c.set_ret(0x80070057u); return; }
             auto b = std::make_unique<DsBufferObj>(*orig);
             b->id = next_id_++;
+            b->refcount = 1;
             b->playing = false;
             b->play_pos_frames = 0.0;
             if (orig->pcm_bytes > 0 && orig->guest_pcm_va) {

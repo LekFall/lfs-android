@@ -207,6 +207,13 @@ class MainActivity : AppCompatActivity() {
             val dir = File(settings.gameDir)
             appendLine("LFS.exe exists: ${File(dir, "LFS.exe").isFile} (size=${File(dir, "LFS.exe").length()})")
             appendLine("data/shaders exists: ${File(dir, "data/shaders").isDirectory}")
+            val shaderCacheDir = File(cacheDir, "shaders")
+            val cacheFiles = shaderCacheDir.listFiles()?.sortedBy { it.name } ?: emptyList()
+            val cacheTotalKb = cacheFiles.sumOf { it.length() } / 1024L
+            appendLine("Shader binary cache: ${cacheFiles.size} files, ${cacheTotalKb} KB (${shaderCacheDir.absolutePath})")
+            for (f in cacheFiles) {
+                appendLine("  - ${f.name} (${f.length()} bytes)")
+            }
         }
     }
 
@@ -234,10 +241,10 @@ class MainActivity : AppCompatActivity() {
                         addFile("deb.log", File(gameDir, "deb.log"))
                         addFile("cfg.txt", File(gameDir, "cfg.txt"))
 
-                        // Capture app-scoped logcat snapshot (no root needed)
+                        // Capture full app-scoped logcat snapshot (no -t 500 truncation; no root needed)
                         val pid = android.os.Process.myPid()
                         val logcatOut = try {
-                            val proc = ProcessBuilder("logcat", "-d", "-t", "500", "--pid=$pid").start()
+                            val proc = ProcessBuilder("logcat", "-d", "--pid=$pid").start()
                             proc.inputStream.bufferedReader().readText()
                         } catch (e: Exception) {
                             "logcat unavailable: ${e.message}"

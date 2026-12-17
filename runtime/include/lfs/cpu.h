@@ -44,6 +44,8 @@ public:
     virtual uint32_t exit_code() const = 0;
 
     virtual uint64_t thunk_call_count() const = 0;
+    virtual uint64_t thunk_time_ns() const = 0;
+    virtual uint32_t last_thunk_id() const = 0;
     virtual void dump_regs() const = 0;
 };
 

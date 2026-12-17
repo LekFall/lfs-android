@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -45,6 +47,7 @@ struct ThunkEntry {
 class ThunkTable {
 public:
     static constexpr uint32_t SLOT_SIZE = 8;
+    static constexpr uint32_t MAX_SLOTS = 8192; // 0x10000 / 8
     // Slot 0 is reserved as the RETURN_SENTINEL for host->guest call_stdcall()
     static constexpr uint32_t RETURN_SENTINEL_ID = 0;
 
@@ -73,7 +76,9 @@ public:
 private:
     GuestMemory& mem_;
     mutable std::mutex mtx_;
-    std::vector<ThunkEntry> entries_;
+    // Fixed-capacity backing storage so lock-free get_by_id() never races with vector reallocation
+    std::unique_ptr<ThunkEntry[]> entries_;
+    std::atomic<uint32_t> count_{0};
     std::unordered_map<std::string, uint32_t> by_name_;
 };
 

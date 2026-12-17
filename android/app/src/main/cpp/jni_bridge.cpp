@@ -10,7 +10,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,12 +48,20 @@ struct AndroidSession {
     std::unique_ptr<lfs::LfsRuntime> runtime;
     lfs_android::AAudioEngine audio;
     std::thread game_thread;
+    std::thread watchdog_thread;
+    std::mutex wd_mtx;
+    std::condition_variable wd_cv;
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
     std::atomic<float> fps{0.0f};
     std::atomic<uint32_t> frames{0};
     std::atomic<uint32_t> exit_code{0};
+    std::atomic<uint64_t> last_present_ns{0};
+    std::atomic<uint32_t> phase{0}; // 0=boot, 1=2d/rebuild, 2=3d
+    std::atomic<int32_t> stall_seconds{0};
 
+    std::mutex egl_mtx;
+    std::atomic<bool> surface_alive{true};
     ANativeWindow* window = nullptr;
     EGLDisplay egl_dpy = EGL_NO_DISPLAY;
     EGLSurface egl_surf = EGL_NO_SURFACE;
@@ -152,6 +162,7 @@ struct AndroidSession {
     }
 
     void shutdown_egl() {
+        std::lock_guard<std::mutex> lock(egl_mtx);
         if (egl_dpy != EGL_NO_DISPLAY) {
             eglMakeCurrent(egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             if (egl_ctx != EGL_NO_CONTEXT) eglDestroyContext(egl_dpy, egl_ctx);
@@ -164,6 +175,21 @@ struct AndroidSession {
         egl_initialized = false;
     }
 };
+
+uint64_t monotonic_ns() {
+    auto t = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t).count());
+}
+
+double read_process_rss_mb() {
+    std::ifstream f("/proc/self/statm");
+    long total_pages = 0, rss_pages = 0;
+    if (f >> total_pages >> rss_pages) {
+        long ps = sysconf(_SC_PAGESIZE);
+        return static_cast<double>(rss_pages) * static_cast<double>(ps) / (1024.0 * 1024.0);
+    }
+    return 0.0;
+}
 
 std::mutex g_mtx;
 std::unique_ptr<AndroidSession> g_session;
@@ -248,8 +274,56 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
     sess->render_h = static_cast<uint32_t>(height > 0 ? height : 480);
     sess->runtime = std::make_unique<lfs::LfsRuntime>();
     sess->running.store(true);
+    sess->last_present_ns.store(monotonic_ns(), std::memory_order_relaxed);
 
     AndroidSession* raw = sess.get();
+
+    // Lightweight watchdog thread (1s tick; warns every 3s if no frame presented for >=3s)
+    sess->watchdog_thread = std::thread([raw]() {
+        uint32_t last_warn_bucket = 0;
+        while (raw->running.load(std::memory_order_acquire) &&
+               !raw->stop_requested.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lk(raw->wd_mtx);
+            raw->wd_cv.wait_for(lk, std::chrono::seconds(1), [raw]() {
+                return !raw->running.load(std::memory_order_acquire) ||
+                       raw->stop_requested.load(std::memory_order_acquire);
+            });
+            if (!raw->running.load(std::memory_order_acquire) ||
+                raw->stop_requested.load(std::memory_order_acquire)) {
+                break;
+            }
+            uint64_t now = monotonic_ns();
+            uint64_t prev = raw->last_present_ns.load(std::memory_order_relaxed);
+            uint64_t delta_ms = (now > prev) ? ((now - prev) / 1000000ULL) : 0;
+            int32_t stall_s = static_cast<int32_t>(delta_ms / 1000ULL);
+            if (delta_ms >= 3000) {
+                raw->stall_seconds.store(stall_s, std::memory_order_relaxed);
+                uint32_t bucket = static_cast<uint32_t>(stall_s / 3);
+                if (bucket != last_warn_bucket) {
+                    last_warn_bucket = bucket;
+                    uint32_t ph = raw->phase.load(std::memory_order_relaxed);
+                    const char* ph_str = (ph == 2) ? "3D" : (ph == 1 ? "2D/REBUILD" : "BOOT");
+                    uint32_t fr = raw->frames.load(std::memory_order_relaxed);
+                    uint32_t dr = raw->runtime ? raw->runtime->cur_frame_draws() : 0;
+                    uint32_t vs = raw->runtime ? raw->runtime->last_vs_id() : 0;
+                    uint32_t ps = raw->runtime ? raw->runtime->last_ps_id() : 0;
+                    std::string lt = raw->runtime ? raw->runtime->last_thunk_name() : "<none>";
+                    double tex_mb = raw->runtime ? static_cast<double>(raw->runtime->tex_vram_bytes()) / (1024.0 * 1024.0) : 0.0;
+                    double rss_mb = read_process_rss_mb();
+                    std::fprintf(stderr,
+                        "[WATCHDOG] STALL %ds | frame=%u | phase=%s | draws=%u | vs=%u ps=%u | last_thunk=%s | tex=%.1fMB | rss=%.1fMB\n",
+                        stall_s, fr, ph_str, dr, vs, ps, lt.c_str(), tex_mb, rss_mb);
+                    std::fflush(stderr);
+                    LOGE("WATCHDOG STALL %ds frame=%u phase=%s draws=%u vs=%u ps=%u thunk=%s tex=%.1fMB rss=%.1fMB",
+                         stall_s, fr, ph_str, dr, vs, ps, lt.c_str(), tex_mb, rss_mb);
+                }
+            } else {
+                raw->stall_seconds.store(0, std::memory_order_relaxed);
+                last_warn_bucket = 0;
+            }
+        }
+    });
+
     sess->game_thread = std::thread([raw, game_dir, cache_dir]() {
         // Persist all native stderr diagnostics to <cache_dir>/lfs_runtime.log for 1-tap in-app export
         std::string log_path = cache_dir + "/lfs_runtime.log";
@@ -257,15 +331,20 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         if (log_fp) {
             std::setvbuf(stderr, nullptr, _IOLBF, 0);
         }
-        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.3) ===\n");
-        std::fprintf(stderr, "GameDir: %s\nRequested Resolution: %ux%u\n",
-                     game_dir.c_str(), raw->render_w, raw->render_h);
+        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.4) ===\n");
+        std::fprintf(stderr, "GameDir: %s\nCacheDir: %s\nRequested Resolution: %ux%u\n",
+                     game_dir.c_str(), cache_dir.c_str(), raw->render_w, raw->render_h);
         LOGI("Starting LFS runtime thread (dir=%s, %ux%u, log=%s)",
              game_dir.c_str(), raw->render_w, raw->render_h, log_path.c_str());
 
         // Pre-initialize EGL early so GPU/EGL/GLES parameters are always logged in diagnostics
         // even if LFS exits prior to CreateDevice.
-        raw->init_egl(raw->render_w, raw->render_h);
+        {
+            std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
+            if (raw->surface_alive.load(std::memory_order_acquire)) {
+                raw->init_egl(raw->render_w, raw->render_h);
+            }
+        }
 
         auto fps_t0 = std::chrono::steady_clock::now();
         uint32_t fps_frames = 0;
@@ -279,18 +358,34 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         plat.font_path = "/system/fonts/Roboto-Regular.ttf";
 
         plat.init_gl = [raw](uint32_t w, uint32_t h) {
+            std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
+            if (!raw->surface_alive.load(std::memory_order_acquire)) return false;
             return raw->init_egl(w, h);
         };
         plat.swap_buffers = [raw]() {
-            if (raw->egl_dpy != EGL_NO_DISPLAY && raw->egl_surf != EGL_NO_SURFACE) {
+            std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
+            if (raw->surface_alive.load(std::memory_order_acquire) &&
+                raw->egl_dpy != EGL_NO_DISPLAY && raw->egl_surf != EGL_NO_SURFACE) {
                 eglSwapBuffers(raw->egl_dpy, raw->egl_surf);
             }
         };
         auto run_t0 = std::chrono::steady_clock::now();
-        plat.on_frame_presented = [raw, &fps_t0, &fps_frames, run_t0](uint32_t total_frames) {
-            raw->frames.store(total_frames, std::memory_order_relaxed);
-            ++fps_frames;
+        auto last_frame_tp = run_t0;
+        uint64_t last_thunk_ns = 0;
+        uint64_t last_thunks = 0;
+        uint32_t frames_3d = 0;
+
+        plat.on_frame_presented = [raw, &fps_t0, &fps_frames, run_t0, &last_frame_tp,
+                                   &last_thunk_ns, &last_thunks, &frames_3d](uint32_t total_frames) {
             auto now = std::chrono::steady_clock::now();
+            double wall_ms = std::chrono::duration<double, std::milli>(now - last_frame_tp).count();
+            last_frame_tp = now;
+
+            raw->frames.store(total_frames, std::memory_order_relaxed);
+            raw->last_present_ns.store(monotonic_ns(), std::memory_order_relaxed);
+            raw->stall_seconds.store(0, std::memory_order_relaxed);
+            ++fps_frames;
+
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_t0).count();
             if (ms >= 500) {
                 raw->fps.store(static_cast<float>(fps_frames) * 1000.0f / static_cast<float>(ms),
@@ -298,13 +393,49 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
                 fps_frames = 0;
                 fps_t0 = now;
             }
-            if (total_frames == 1 || (total_frames % 200 == 0)) {
+
+            uint64_t cur_thunk_ns = raw->runtime ? raw->runtime->thunk_time_ns() : 0;
+            double thunk_ms = static_cast<double>(cur_thunk_ns - last_thunk_ns) / 1e6;
+            last_thunk_ns = cur_thunk_ns;
+
+            uint64_t cur_thunks = raw->runtime ? raw->runtime->thunk_calls() : 0;
+            uint64_t dthunks = cur_thunks - last_thunks;
+            last_thunks = cur_thunks;
+
+            lfs::D3d9FrameStats st = raw->runtime ? raw->runtime->last_frame_stats() : lfs::D3d9FrameStats{};
+            if (st.shader_draws > 0) {
+                ++frames_3d;
+                raw->phase.store(2, std::memory_order_relaxed);
+            } else {
+                raw->phase.store(1, std::memory_order_relaxed);
+            }
+
+            bool should_log = (total_frames == 1) ||
+                              (frames_3d >= 1 && frames_3d <= 15) ||
+                              (wall_ms >= 150.0) ||
+                              (total_frames % 60 == 0);
+            if (should_log) {
                 auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - run_t0).count();
-                uint64_t sd = raw->runtime ? raw->runtime->shader_draws() : 0;
-                std::fprintf(stderr, "[RUNTIME] Frame %u | elapsed=%lldms | fps=%.1f | shader_draws=%llu\n",
-                             total_frames, static_cast<long long>(elapsed),
-                             raw->fps.load(std::memory_order_relaxed),
-                             static_cast<unsigned long long>(sd));
+                double guest_cpu_ms = std::max(0.0, wall_ms - thunk_ms);
+                double tex_mb = static_cast<double>(st.tex_vram_bytes) / (1024.0 * 1024.0);
+                double rss_mb = read_process_rss_mb();
+                std::fprintf(stderr,
+                    "[TELEM] f=%u(3d=%u) t=%lldms fps=%.1f wall=%.1fms cpu=%.1fms thunk=%.1fms(n=%llu) "
+                    "gl=%.1fms buf=%.1fKB(%u) link=%.1fms(hit=%u,miss=%u) swap=%.1fms "
+                    "draws=%u(sh=%u) fbo=%u tex=%.1fMB rss=%.1fMB\n",
+                    total_frames, frames_3d, static_cast<long long>(elapsed),
+                    raw->fps.load(std::memory_order_relaxed), wall_ms, guest_cpu_ms, thunk_ms,
+                    static_cast<unsigned long long>(dthunks),
+                    st.gl_draw_ms, static_cast<double>(st.gl_bufdata_bytes) / 1024.0, st.gl_bufdata_calls,
+                    st.gl_link_ms, st.cache_hits, st.cache_misses, st.swap_ms,
+                    st.draws, st.shader_draws, st.fbo_switches, tex_mb, rss_mb);
+                std::fflush(stderr);
+                LOGI("TELEM f=%u(3d=%u) fps=%.1f wall=%.1fms cpu=%.1fms gl=%.1fms buf=%.0fKB link=%.1fms(h=%u/m=%u) swap=%.1fms sh=%u tex=%.0fMB rss=%.0fMB",
+                     total_frames, frames_3d, raw->fps.load(std::memory_order_relaxed),
+                     wall_ms, guest_cpu_ms, st.gl_draw_ms,
+                     static_cast<double>(st.gl_bufdata_bytes) / 1024.0,
+                     st.gl_link_ms, st.cache_hits, st.cache_misses, st.swap_ms,
+                     st.shader_draws, tex_mb, rss_mb);
             }
         };
         plat.init_audio = [raw](uint32_t rate, uint32_t /*ch*/) {
@@ -329,14 +460,18 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
             LOGE("Failed to initialize/load LFS.exe from %s", game_dir.c_str());
         }
 
+        raw->running.store(false, std::memory_order_release);
+        raw->wd_cv.notify_all();
         raw->audio.stop();
         raw->runtime->shutdown();
         raw->shutdown_egl();
-        if (raw->window) {
-            ANativeWindow_release(raw->window);
-            raw->window = nullptr;
+        {
+            std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
+            if (raw->window) {
+                ANativeWindow_release(raw->window);
+                raw->window = nullptr;
+            }
         }
-        raw->running.store(false);
         std::fflush(stderr);
         LOGI("LFS runtime thread exited cleanly (code=%u, frames=%u)",
              raw->exit_code.load(), raw->frames.load());
@@ -351,6 +486,21 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
 }
 
 JNIEXPORT void JNICALL
+Java_com_lfsandroid_LfsNative_nativeDetachSurface(JNIEnv*, jclass) {
+    // Called synchronously from SurfaceHolder.surfaceDestroyed() on UI thread:
+    // prevent any further eglSwapBuffers on the dying ANativeWindow without blocking UI thread on full join!
+    std::lock_guard<std::mutex> lock(g_mtx);
+    if (!g_session) return;
+    {
+        std::lock_guard<std::mutex> egl_lk(g_session->egl_mtx);
+        g_session->surface_alive.store(false, std::memory_order_release);
+    }
+    g_session->stop_requested.store(true, std::memory_order_release);
+    g_session->wd_cv.notify_all();
+    if (g_session->runtime) g_session->runtime->request_stop();
+}
+
+JNIEXPORT void JNICALL
 Java_com_lfsandroid_LfsNative_nativeStop(JNIEnv*, jclass) {
     std::unique_ptr<AndroidSession> sess;
     {
@@ -358,9 +508,15 @@ Java_com_lfsandroid_LfsNative_nativeStop(JNIEnv*, jclass) {
         sess = std::move(g_session);
     }
     if (sess) {
-        sess->stop_requested.store(true, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> egl_lk(sess->egl_mtx);
+            sess->surface_alive.store(false, std::memory_order_release);
+        }
+        sess->stop_requested.store(true, std::memory_order_release);
+        sess->wd_cv.notify_all();
         if (sess->runtime) sess->runtime->request_stop();
         if (sess->game_thread.joinable()) sess->game_thread.join();
+        if (sess->watchdog_thread.joinable()) sess->watchdog_thread.join();
     }
 }
 
@@ -411,6 +567,12 @@ JNIEXPORT jint JNICALL
 Java_com_lfsandroid_LfsNative_nativeGetFrames(JNIEnv*, jclass) {
     std::lock_guard<std::mutex> lock(g_mtx);
     return g_session ? static_cast<jint>(g_session->frames.load(std::memory_order_relaxed)) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_lfsandroid_LfsNative_nativeGetStallSeconds(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(g_mtx);
+    return g_session ? static_cast<jint>(g_session->stall_seconds.load(std::memory_order_relaxed)) : 0;
 }
 
 } // extern "C"

@@ -130,7 +130,28 @@ int main() {
             continue;
         }
         GLenum gltype = (tc.stage == ShaderStage::Vertex) ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER;
-        if (test_gl_compile(res.glsl, gltype, label.c_str())) {
+        if (tc.stage == ShaderStage::Vertex) {
+            if (res.glsl.find("invariant gl_Position;") == std::string::npos) {
+                std::fprintf(stderr, "[FAIL] %s missing invariant gl_Position;\n", label.c_str());
+                ++failed;
+                continue;
+            }
+        } else {
+            if (res.glsl.find("discard") != std::string::npos) {
+                std::fprintf(stderr, "[FAIL] %s opaque PS must not contain discard (kills Mali Early-Z)\n", label.c_str());
+                ++failed;
+                continue;
+            }
+            if (res.glsl_alpha_test.empty() || res.glsl_alpha_test.find("discard") == std::string::npos) {
+                std::fprintf(stderr, "[FAIL] %s missing alpha-test discard variant\n", label.c_str());
+                ++failed;
+                continue;
+            }
+        }
+        bool ok_main = test_gl_compile(res.glsl, gltype, label.c_str());
+        bool ok_atest = (tc.stage == ShaderStage::Vertex) ||
+                        test_gl_compile(res.glsl_alpha_test, gltype, (label + " [ATEST]").c_str());
+        if (ok_main && ok_atest) {
             ++passed;
         } else {
             ++failed;

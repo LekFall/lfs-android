@@ -96,7 +96,9 @@ static bool test_d3d9_api_contracts(uint32_t req_w, uint32_t req_h, uint32_t exp
     if (vcall(9, {p_d3d, 0, 1, 24, 24, 1}) == 0) return false; // X1R5G5B5 rejected
     if (vcall(9, {p_d3d, 1, 1, 22, 22, 1}) == 0) return false; // bad adapter rejected
 
-    // 6. CheckDepthStencilMatch: D24S8(75) OK, bogus format rejected
+    // 6. CheckDeviceFormat (slot 10): D3DFMT_G16R16(34) RT shadow format OK; CheckDepthStencilMatch: D24S8(75) OK
+    if (vcall(10, {p_d3d, 0, 1, 22, 1, 1, 34}) != 0) return false; // G16R16 RENDERTARGET supported
+    if (vcall(10, {p_d3d, 0, 1, 22, 1, 1, 999}) == 0) return false; // bogus format rejected
     if (vcall(12, {p_d3d, 0, 1, 22, 22, 75}) != 0) return false;
     if (vcall(12, {p_d3d, 0, 1, 22, 22, 999}) == 0) return false;
 

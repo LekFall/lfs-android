@@ -1,10 +1,12 @@
 #pragma once
 
+#include "lfs/d3d9.h"
 #include "lfs/host_platform.h"
 
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace lfs {
@@ -40,8 +42,16 @@ public:
     uint32_t frames_presented() const;
     uint64_t shader_draws() const;
     uint64_t thunk_calls() const;
+    uint64_t thunk_time_ns() const;
+    std::string last_thunk_name() const;
+    uint32_t cur_frame_draws() const;
+    uint32_t last_vs_id() const;
+    uint32_t last_ps_id() const;
+    uint64_t tex_vram_bytes() const;
+    D3d9FrameStats last_frame_stats() const;
 
 private:
+    mutable std::mutex lifecycle_mtx_;
     std::unique_ptr<GuestMemory> mem_;
     std::unique_ptr<ThunkTable> thunks_;
     std::unique_ptr<Win32State> win32_;

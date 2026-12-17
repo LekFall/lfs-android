@@ -219,6 +219,7 @@ public:
     // Threads
     uint32_t next_tid_ = 2;
     std::vector<std::shared_ptr<Win32Thread>> threads_;
+    std::atomic<bool> has_worker_threads_{false};
 
     // TLS + LastError
     uint32_t next_tls_ = 0;
