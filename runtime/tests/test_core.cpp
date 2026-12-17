@@ -878,36 +878,64 @@ int main() {
 
         // Preallocated guest buffers (heap_alloc is safe before the CPU runs).
         uint32_t wsadata = nmem.heap_alloc(400, true);
-        uint32_t addr_lo = nmem.heap_alloc(16, true);
         uint32_t sa_srv = nmem.heap_alloc(16, true);
         uint32_t sa_cli = nmem.heap_alloc(16, true);
-        uint32_t fds = nmem.heap_alloc(256, true);
+        uint32_t fds = nmem.heap_alloc(260, true);
         uint32_t tv_va = nmem.heap_alloc(8, true);
-        uint32_t nev_va = nmem.heap_alloc(64, true);
-        uint32_t h_ev_va = nmem.heap_alloc(4, true);
-        uint32_t h_arr_va = nmem.heap_alloc(4, true);
+        // Guarded WSANETWORKEVENTS buffer: 16 bytes before + 44 bytes struct + 128 bytes after
+        // (catches old OOB writes at +68 for FD_CONNECT and +132 for FD_CLOSE!)
+        uint32_t nev_guard = nmem.heap_alloc(188, true);
+        uint32_t nev_va = nev_guard + 16;
+        uint32_t h_arr_va = nmem.heap_alloc(16, true);
         uint32_t buf_va = nmem.heap_alloc(64, true);
+        uint32_t port_va = nmem.heap_alloc(16, true);
+        uint32_t ioctl_va = nmem.heap_alloc(4, true);
+
+        constexpr uint32_t CANARY = 0xA55A5AA5u;
+        auto arm_nev_canaries = [&]() {
+            for (uint32_t off = 0; off < 188; off += 4) nmem.write<uint32_t>(nev_guard + off, CANARY);
+        };
+        auto check_nev_canaries = [&]() -> bool {
+            for (uint32_t off = 0; off < 16; off += 4)
+                if (nmem.read<uint32_t>(nev_guard + off) != CANARY) return false;
+            for (uint32_t off = 16 + 44; off < 188; off += 4)
+                if (nmem.read<uint32_t>(nev_guard + off) != CANARY) return false;
+            return true;
+        };
 
         uint32_t f_startup = nth.find_by_name("WS2_32.DLL!WSAStartup");
+        uint32_t f_lasterr = nth.find_by_name("WS2_32.DLL!WSAGetLastError");
         uint32_t f_socket = nth.find_by_name("WS2_32.DLL!socket");
+        uint32_t f_close = nth.find_by_name("WS2_32.DLL!closesocket");
         uint32_t f_bind = nth.find_by_name("WS2_32.DLL!bind");
         uint32_t f_listen = nth.find_by_name("WS2_32.DLL!listen");
         uint32_t f_accept = nth.find_by_name("WS2_32.DLL!accept");
         uint32_t f_connect = nth.find_by_name("WS2_32.DLL!connect");
+        uint32_t f_shutdown = nth.find_by_name("WS2_32.DLL!shutdown");
         uint32_t f_select = nth.find_by_name("WS2_32.DLL!select");
+        uint32_t f_ioctlsock = nth.find_by_name("WS2_32.DLL!ioctlsocket");
         uint32_t f_evsel = nth.find_by_name("WS2_32.DLL!WSAEventSelect");
         uint32_t f_enumev = nth.find_by_name("WS2_32.DLL!WSAEnumNetworkEvents");
         uint32_t f_createev = nth.find_by_name("WS2_32.DLL!WSACreateEvent");
+        uint32_t f_closeev = nth.find_by_name("WS2_32.DLL!WSACloseEvent");
+        uint32_t f_waitwsa = nth.find_by_name("WS2_32.DLL!WSAWaitForMultipleEvents");
+        uint32_t f_wait1 = nth.find_by_name("KERNEL32.DLL!WaitForSingleObject");
+        uint32_t f_waitm = nth.find_by_name("KERNEL32.DLL!WaitForMultipleObjects");
+        uint32_t f_createev_k = nth.find_by_name("KERNEL32.DLL!CreateEventA");
         uint32_t f_getsockname = nth.find_by_name("WS2_32.DLL!getsockname");
         uint32_t f_send = nth.find_by_name("WS2_32.DLL!send");
         uint32_t f_recv = nth.find_by_name("WS2_32.DLL!recv");
-        CHECK(f_startup && f_socket && f_bind && f_listen && f_accept && f_connect && f_select &&
-              f_evsel && f_enumev && f_createev && f_send && f_recv);
+        uint32_t f_sendto = nth.find_by_name("WS2_32.DLL!sendto");
+        uint32_t f_recvfrom = nth.find_by_name("WS2_32.DLL!recvfrom");
+        CHECK(f_startup && f_lasterr && f_socket && f_close && f_bind && f_listen && f_accept &&
+              f_connect && f_shutdown && f_select && f_ioctlsock && f_evsel && f_enumev &&
+              f_createev && f_closeev && f_waitwsa && f_wait1 && f_waitm && f_createev_k &&
+              f_getsockname && f_send && f_recv && f_sendto && f_recvfrom);
 
         CHECK(ncpu->call_stdcall(f_startup, {0x0202, wsadata}) == 0);
 
-        // Server: bind to 127.0.0.1:0 (ephemeral port), listen.
-        uint32_t srv = ncpu->call_stdcall(f_socket, {2, 1, 0}); // AF_INET, SOCK_STREAM
+        // 10a. Bind + listen on 127.0.0.1:0, verify getsockname
+        uint32_t srv = ncpu->call_stdcall(f_socket, {2, 1, 0});
         CHECK(srv != 0xFFFFFFFFu);
         std::memset(nmem.to_host(sa_srv, 16), 0, 16);
         nmem.write<uint16_t>(sa_srv + 0, 2);
@@ -915,56 +943,159 @@ int main() {
         nmem.write<uint32_t>(sa_srv + 4, htonl(0x7F000001u));
         CHECK(ncpu->call_stdcall(f_bind, {srv, sa_srv, 16}) == 0);
         CHECK(ncpu->call_stdcall(f_listen, {srv, 4}) == 0);
-        // Find the bound port back via getsockname.
-        uint32_t port_va = nmem.heap_alloc(16, true);
         nmem.write<uint32_t>(port_va, 16);
         CHECK(ncpu->call_stdcall(f_getsockname, {srv, sa_srv, port_va}) == 0);
         uint16_t port = ntohs(nmem.read<uint16_t>(sa_srv + 2));
         CHECK(port != 0);
 
-        // Client: connect (blocking completes against a listening backlog).
+        // 10b. Successful non-blocking connect using CreateEventA + WSAEventSelect + WaitForSingleObject + WSAEnumNetworkEvents
         uint32_t cli = ncpu->call_stdcall(f_socket, {2, 1, 0});
-        CHECK(cli != 0xFFFFFFFFu);
+        uint32_t ev_cli = ncpu->call_stdcall(f_createev_k, {0, 1, 0, 0}); // manual-reset, non-signaled (LFS pattern!)
+        CHECK(cli != 0xFFFFFFFFu && ev_cli != 0);
+        CHECK(ncpu->call_stdcall(f_evsel, {cli, ev_cli, 0x33 /* FD_READ|FD_WRITE|FD_CONNECT|FD_CLOSE */}) == 0);
+        // Before connect: WaitForSingleObject must time out
+        CHECK(ncpu->call_stdcall(f_wait1, {ev_cli, 5}) == 0x102u);
+
         std::memset(nmem.to_host(sa_cli, 16), 0, 16);
         nmem.write<uint16_t>(sa_cli + 0, 2);
         nmem.write<uint16_t>(sa_cli + 2, htons(port));
         nmem.write<uint32_t>(sa_cli + 4, htonl(0x7F000001u));
-        CHECK(ncpu->call_stdcall(f_connect, {cli, sa_cli, 16}) == 0);
+        uint32_t crc = ncpu->call_stdcall(f_connect, {cli, sa_cli, 16});
+        if (crc == 0xFFFFFFFFu) {
+            CHECK(ncpu->call_stdcall(f_lasterr, {}) == 10035u); // WSAEWOULDBLOCK
+        }
+        // WaitForSingleObject MUST wake up on FD_CONNECT!
+        CHECK(ncpu->call_stdcall(f_wait1, {ev_cli, 2000}) == 0u);
+        arm_nev_canaries();
+        CHECK(ncpu->call_stdcall(f_enumev, {cli, ev_cli, nev_va}) == 0u);
+        CHECK(check_nev_canaries()); // zero OOB writes!
+        uint32_t net_ev = nmem.read<uint32_t>(nev_va + 0);
+        CHECK(net_ev != ev_cli); // MUST be FD_* mask, never the event handle!
+        CHECK((net_ev & 0x10u) != 0); // FD_CONNECT set
+        CHECK((net_ev & 0x02u) != 0); // FD_WRITE set on connect success
+        // Verify ALL 10 iErrorCode slots initialized to 0
+        for (int i = 0; i < 10; ++i) CHECK(nmem.read<int32_t>(nev_va + 4 + i * 4) == 0);
+        // Event handle MUST be atomically reset by WSAEnumNetworkEvents
+        CHECK(ncpu->call_stdcall(f_wait1, {ev_cli, 0}) == 0x102u);
 
-        // accept() on the server side gets a connected peer.
+        // 10c. accept + Windows fd_set select() + send/recv
         uint32_t peer = ncpu->call_stdcall(f_accept, {srv, 0, 0});
         CHECK(peer != 0xFFFFFFFFu);
-
-        // select() with the peer socket in the read set must report it readable after send.
-        const char* msg = "ping";
-        std::memcpy(nmem.to_host(buf_va, 8), msg, 5);
-        CHECK(ncpu->call_stdcall(f_send, {cli, buf_va, 4, 0}) == 4);
-        std::memset(nmem.to_host(fds, 256), 0, 256);
-        nmem.write<uint32_t>(fds + (peer / 32) * 4, 1u << (peer % 32));
-        nmem.write<uint32_t>(tv_va, 2);
+        const char* msg = "ping12";
+        std::memcpy(nmem.to_host(buf_va, 8), msg, 7);
+        CHECK(ncpu->call_stdcall(f_send, {cli, buf_va, 6, 0}) == 6);
+        // Windows struct fd_set: fd_count=1 at +0, fd_array[0]=peer at +4
+        nmem.write<uint32_t>(fds + 0, 1);
+        nmem.write<uint32_t>(fds + 4, peer);
+        nmem.write<uint32_t>(tv_va + 0, 2);
         nmem.write<uint32_t>(tv_va + 4, 0);
-        uint32_t n = ncpu->call_stdcall(f_select, {peer + 1, fds, 0, 0, tv_va});
-        CHECK(n == 1);
-        CHECK((nmem.read<uint32_t>(fds + (peer / 32) * 4) & (1u << (peer % 32))) != 0);
-        uint32_t rb = ncpu->call_stdcall(f_recv, {peer, buf_va, 4, 0});
-        CHECK(rb == 4);
+        CHECK(ncpu->call_stdcall(f_select, {0, fds, 0, 0, tv_va}) == 1u);
+        CHECK(nmem.read<uint32_t>(fds + 0) == 1u);
+        CHECK(nmem.read<uint32_t>(fds + 4) == peer);
+        // Partial read with WSAEventSelect(FD_READ|FD_CLOSE) -> must respect mask (no FD_WRITE!) and re-post FD_READ!
+        uint32_t ev_peer = ncpu->call_stdcall(f_createev, {});
+        CHECK(ev_peer != 0);
+        CHECK(ncpu->call_stdcall(f_evsel, {peer, ev_peer, 0x21 /* FD_READ|FD_CLOSE only */}) == 0);
+        CHECK(ncpu->call_stdcall(f_wait1, {ev_peer, 1000}) == 0u);
+        arm_nev_canaries();
+        CHECK(ncpu->call_stdcall(f_enumev, {peer, ev_peer, nev_va}) == 0u);
+        CHECK(check_nev_canaries());
+        CHECK(nmem.read<uint32_t>(nev_va + 0) == 0x01u); // ONLY FD_READ (FD_WRITE masked out!)
+        CHECK(ncpu->call_stdcall(f_recv, {peer, buf_va, 4, 0}) == 4u);
         CHECK(std::memcmp(nmem.to_host(buf_va, 4), "ping", 4) == 0);
+        // 2 unread bytes remain -> FD_READ must be re-posted!
+        CHECK(ncpu->call_stdcall(f_wait1, {ev_peer, 200}) == 0u);
+        arm_nev_canaries();
+        CHECK(ncpu->call_stdcall(f_enumev, {peer, ev_peer, nev_va}) == 0u);
+        CHECK(check_nev_canaries());
+        CHECK(nmem.read<uint32_t>(nev_va + 0) == 0x01u);
+        CHECK(ncpu->call_stdcall(f_recv, {peer, buf_va, 4, 0}) == 2u);
+        CHECK(std::memcmp(nmem.to_host(buf_va, 2), "12", 2) == 0);
+        // Buffer now empty -> timeout!
+        CHECK(ncpu->call_stdcall(f_wait1, {ev_peer, 5}) == 0x102u);
 
-        // WSAEventSelect + WSAEnumNetworkEvents: FD_READ latched after a send.
-        uint32_t ev = ncpu->call_stdcall(f_createev, {});
-        CHECK(ev != 0);
-        CHECK(ncpu->call_stdcall(f_evsel, {peer, ev, 0x21 /* FD_READ|FD_CLOSE */}) == 0);
-        CHECK(ncpu->call_stdcall(f_send, {cli, buf_va, 2, 0}) == 2);
-        nmem.write<uint32_t>(h_arr_va, ev);
-        uint32_t en = ncpu->call_stdcall(f_enumev, {peer, ev, nev_va});
-        CHECK(en == 0);
-        uint32_t latched = nmem.read<uint32_t>(nev_va + 4 /* FD_READ error slot */ + 0);
-        CHECK(latched == 0); // FD_READ error code is 0
-        // The network event mask itself is reported via the second call after data arrives.
-        uint32_t rr = ncpu->call_stdcall(f_recv, {peer, buf_va, 2, 0});
-        CHECK(rr == 2);
+        // 10d. Graceful TCP close -> FD_CLOSE with iErrorCode[FD_CLOSE_BIT=5] == 0 and zero OOB writes!
+        CHECK(ncpu->call_stdcall(f_shutdown, {cli, 1 /* SD_SEND */}) == 0u);
+        CHECK(ncpu->call_stdcall(f_close, {cli}) == 0u);
+        // Wait via WSAWaitForMultipleEvents (5 args) & WaitForMultipleObjects (4 args)
+        nmem.write<uint32_t>(h_arr_va + 0, ev_cli);
+        nmem.write<uint32_t>(h_arr_va + 4, ev_peer);
+        CHECK(ncpu->call_stdcall(f_waitwsa, {2, h_arr_va, 0, 2000, 0}) == 1u); // index 1 = ev_peer!
+        CHECK(ncpu->call_stdcall(f_waitm, {2, h_arr_va, 0, 0}) == 1u);
+        arm_nev_canaries();
+        CHECK(ncpu->call_stdcall(f_enumev, {peer, ev_peer, nev_va}) == 0u);
+        CHECK(check_nev_canaries()); // catches old OOB write at +132!
+        CHECK(nmem.read<uint32_t>(nev_va + 0) == 0x20u); // FD_CLOSE!
+        CHECK(nmem.read<int32_t>(nev_va + 4 + 5 * 4) == 0); // iErrorCode[FD_CLOSE_BIT=5] == 0
+        CHECK(ncpu->call_stdcall(f_close, {peer}) == 0u);
 
-        std::printf("[PASS] Test 10: WS2_32 localhost socket/select/WSAEventSelect passed\n");
+        // 10e. Failed non-blocking connect (closed port) -> FD_CONNECT with iErrorCode[4] == WSAECONNREFUSED (10061)
+        uint32_t closed_srv = ncpu->call_stdcall(f_socket, {2, 1, 0});
+        nmem.write<uint16_t>(sa_srv + 2, 0);
+        CHECK(ncpu->call_stdcall(f_bind, {closed_srv, sa_srv, 16}) == 0);
+        nmem.write<uint32_t>(port_va, 16);
+        CHECK(ncpu->call_stdcall(f_getsockname, {closed_srv, sa_srv, port_va}) == 0);
+        uint16_t dead_port = ntohs(nmem.read<uint16_t>(sa_srv + 2));
+        CHECK(ncpu->call_stdcall(f_close, {closed_srv}) == 0); // port now guaranteed closed
+
+        uint32_t fail_cli = ncpu->call_stdcall(f_socket, {2, 1, 0});
+        uint32_t ev_fail = ncpu->call_stdcall(f_createev, {});
+        CHECK(ncpu->call_stdcall(f_evsel, {fail_cli, ev_fail, 0x12 /* FD_CONNECT|FD_WRITE */}) == 0);
+        nmem.write<uint16_t>(sa_cli + 2, htons(dead_port));
+        uint32_t frc = ncpu->call_stdcall(f_connect, {fail_cli, sa_cli, 16});
+        CHECK(frc == 0xFFFFFFFFu);
+        uint32_t ferr = ncpu->call_stdcall(f_lasterr, {});
+        if (ferr == 10035u) {
+            CHECK(ncpu->call_stdcall(f_wait1, {ev_fail, 2000}) == 0u);
+            arm_nev_canaries();
+            CHECK(ncpu->call_stdcall(f_enumev, {fail_cli, ev_fail, nev_va}) == 0u);
+            CHECK(check_nev_canaries());
+            uint32_t fev = nmem.read<uint32_t>(nev_va + 0);
+            CHECK(fev == 0x10u); // FD_CONNECT only (NO FD_WRITE on failed connect!)
+            CHECK(nmem.read<int32_t>(nev_va + 4 + 4 * 4) == 10061); // WSAECONNREFUSED at FD_CONNECT_BIT=4!
+        } else {
+            CHECK(ferr == 10061u);
+        }
+        CHECK(ncpu->call_stdcall(f_close, {fail_cli}) == 0u);
+
+        // 10f. Reconnect cleanly to srv + UDP loopback + Windows ioctlsocket(FIONBIO=0x8004667E)
+        uint32_t cli2 = ncpu->call_stdcall(f_socket, {2, 1, 0});
+        nmem.write<uint32_t>(ioctl_va, 1);
+        CHECK(ncpu->call_stdcall(f_ioctlsock, {cli2, 0x8004667Eu, ioctl_va}) == 0u);
+        nmem.write<uint16_t>(sa_cli + 2, htons(port));
+        uint32_t rc2 = ncpu->call_stdcall(f_connect, {cli2, sa_cli, 16});
+        CHECK(rc2 == 0u || ncpu->call_stdcall(f_lasterr, {}) == 10035u);
+        uint32_t peer2 = ncpu->call_stdcall(f_accept, {srv, 0, 0});
+        CHECK(peer2 != 0xFFFFFFFFu);
+        CHECK(ncpu->call_stdcall(f_close, {cli2}) == 0u);
+        CHECK(ncpu->call_stdcall(f_close, {peer2}) == 0u);
+        CHECK(ncpu->call_stdcall(f_close, {srv}) == 0u);
+
+        uint32_t udp_rx = ncpu->call_stdcall(f_socket, {2, 2, 0});
+        uint32_t udp_tx = ncpu->call_stdcall(f_socket, {2, 2, 0});
+        nmem.write<uint16_t>(sa_srv + 2, 0);
+        CHECK(ncpu->call_stdcall(f_bind, {udp_rx, sa_srv, 16}) == 0);
+        nmem.write<uint32_t>(port_va, 16);
+        CHECK(ncpu->call_stdcall(f_getsockname, {udp_rx, sa_srv, port_va}) == 0);
+        uint32_t ev_udp = ncpu->call_stdcall(f_createev, {});
+        CHECK(ncpu->call_stdcall(f_evsel, {udp_rx, ev_udp, 0x01 /* FD_READ */}) == 0);
+        std::memcpy(nmem.to_host(buf_va, 4), "UDP!", 4);
+        CHECK(ncpu->call_stdcall(f_sendto, {udp_tx, buf_va, 4, 0, sa_srv, 16}) == 4u);
+        CHECK(ncpu->call_stdcall(f_wait1, {ev_udp, 1000}) == 0u);
+        arm_nev_canaries();
+        CHECK(ncpu->call_stdcall(f_enumev, {udp_rx, ev_udp, nev_va}) == 0u);
+        CHECK(check_nev_canaries());
+        CHECK(nmem.read<uint32_t>(nev_va + 0) == 0x01u);
+        nmem.write<uint32_t>(port_va, 16);
+        CHECK(ncpu->call_stdcall(f_recvfrom, {udp_rx, buf_va + 16, 16, 0, sa_cli, port_va}) == 4u);
+        CHECK(std::memcmp(nmem.to_host(buf_va + 16, 4), "UDP!", 4) == 0);
+        CHECK(ncpu->call_stdcall(f_close, {udp_rx}) == 0u);
+        CHECK(ncpu->call_stdcall(f_close, {udp_tx}) == 0u);
+        CHECK(ncpu->call_stdcall(f_closeev, {ev_peer}) == 1u);
+        CHECK(ncpu->call_stdcall(f_closeev, {ev_fail}) == 1u);
+        CHECK(ncpu->call_stdcall(f_closeev, {ev_udp}) == 1u);
+
+        std::printf("[PASS] Test 10: WS2_32 full spec (WSANETWORKEVENTS+canaries, FD_*_BIT, nb-connect ok/fail, FD_CLOSE, select, multi-wait, reconnect, UDP) passed\n");
     }
 
     // --- Test 11: Cooperative safe-point pause/resume, clock freeze, stop-while-paused ---

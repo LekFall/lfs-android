@@ -95,12 +95,14 @@ int main(int argc, char** argv) {
     LaunchConfigOptions cfg_opts;
     std::vector<uint32_t> esc_at_3d_list;
     struct ScheduledClick { uint32_t at_3d = 0; int32_t x = 0; int32_t y = 0; };
+    struct ScheduledType { uint32_t at_3d = 0; std::string text; };
     struct ScheduledCtrl {
         uint32_t at_3d = 0;
         float steer = 0.0f, thr = 0.0f, brk = 0.0f, cl = 0.0f, hbrk = 0.0f;
         uint32_t btns = 0;
     };
     std::vector<ScheduledClick> clicks;
+    std::vector<ScheduledType> types;
     std::vector<ScheduledCtrl> ctrls;
     std::vector<uint32_t> save_3d_list;
 
@@ -132,6 +134,11 @@ int main(int argc, char** argv) {
             sc.x = std::atoi(argv[++i]);
             sc.y = std::atoi(argv[++i]);
             clicks.push_back(sc);
+        } else if (a == "--type-at-3d" && i + 2 < argc) {
+            ScheduledType st;
+            st.at_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
+            st.text = argv[++i];
+            types.push_back(st);
         } else if (a == "--ctrl-at-3d" && i + 7 < argc) {
             ScheduledCtrl c;
             c.at_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
@@ -174,6 +181,7 @@ int main(int argc, char** argv) {
     HostPlatform plat;
     plat.screen_width = width;
     plat.screen_height = height;
+    plat.cap_large_textures = (cfg_opts.graphics_profile != GraphicsProfile::Quality);
     plat.game_dir = game_dir;
     plat.cache_dir = cache_dir;
     plat.init_gl = [&](uint32_t w, uint32_t h) {
@@ -254,6 +262,18 @@ int main(int argc, char** argv) {
                 rt.post_mouse_button(0, false, sc.x, sc.y);
             }
         }
+        for (const auto& st : types) {
+            if (frames_3d == st.at_3d) {
+                std::fprintf(stderr, "[RUNNER] Injecting text '%s' + Enter at 3d=%u\n", st.text.c_str(), frames_3d);
+                for (unsigned char ch : st.text) {
+                    uint8_t vk = (ch >= 'a' && ch <= 'z') ? static_cast<uint8_t>(ch - 'a' + 'A') : ch;
+                    rt.post_key_event(vk, true, ch);
+                    rt.post_key_event(vk, false, 0);
+                }
+                rt.post_key_event(0x0D, true, 0x0D);
+                rt.post_key_event(0x0D, false, 0);
+            }
+        }
         for (const auto& c : ctrls) {
             if (frames_3d == c.at_3d) {
                 InputState ist;
@@ -302,6 +322,7 @@ int main(int argc, char** argv) {
     });
 
     bool ok = rt.run();
+    rt.dump_net_diagnostics();
     wd_stop.store(true, std::memory_order_relaxed);
     if (wd.joinable()) wd.join();
     std::fprintf(stderr, "[RUNNER] Finished: ok=%d frames=%u thunks=%llu\n",

@@ -989,37 +989,29 @@ void Win32State::register_kernel32() {
         }
         c.set_ret(1);
     });
-    K("WaitForSingleObject", 2, [this](ThunkCall& c) {
-        uint32_t h = c.arg(0), timeout = c.arg(1);
-        Win32Handle copy;
+    K("ResetEvent", 1, [this](ThunkCall& c) {
+        std::shared_ptr<Win32Event> ev;
         {
             std::lock_guard<std::mutex> lock(mtx_);
-            auto* wh = get_handle(h);
-            if (!wh) { c.set_ret(0xFFFFFFFFu); return; }
-            copy = *wh;
+            auto* wh = get_handle(c.arg(0));
+            if (wh && wh->kind == HandleKind::Event) ev = wh->event;
         }
-        if (copy.kind == HandleKind::Event && copy.event) {
-            std::unique_lock<std::mutex> lk(copy.event->mtx);
-            if (!copy.event->signaled) {
-                if (timeout == 0) { c.set_ret(0x102); return; } // WAIT_TIMEOUT
-                uint32_t wait_ms = (timeout == 0xFFFFFFFFu) ? 50 : std::min<uint32_t>(timeout, 50);
-                if (!copy.event->cv.wait_for(lk, std::chrono::milliseconds(wait_ms),
-                                             [&]() { return copy.event->signaled; })) {
-                    c.set_ret(0x102);
-                    return;
-                }
-            }
-            if (!copy.event->manual_reset) copy.event->signaled = false;
-            c.set_ret(0);
-            return;
+        if (ev) {
+            std::lock_guard<std::mutex> lk(ev->mtx);
+            ev->signaled = false;
         }
-        if (copy.kind == HandleKind::Thread && copy.thread) {
-            if (copy.thread->finished.load()) { c.set_ret(0); return; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<uint32_t>(timeout, 20)));
-            c.set_ret(copy.thread->finished.load() ? 0u : 0x102u);
-            return;
-        }
-        c.set_ret(0);
+        c.set_ret(ev ? 1u : 0u);
+    });
+    K("WaitForSingleObject", 2, [this](ThunkCall& c) {
+        uint32_t h = c.arg(0);
+        c.set_ret(wait_for_handles(&h, 1, false, c.arg(1)));
+    });
+    K("WaitForMultipleObjects", 4, [this](ThunkCall& c) {
+        uint32_t count = c.arg(0), arr_va = c.arg(1), wait_all = c.arg(2), timeout = c.arg(3);
+        if (count == 0 || count > 64 || !arr_va) { c.set_ret(0xFFFFFFFFu); return; }
+        uint32_t hs[64];
+        for (uint32_t i = 0; i < count; ++i) hs[i] = c.mem.read<uint32_t>(arr_va + i * 4);
+        c.set_ret(wait_for_handles(hs, count, wait_all != 0, timeout));
     });
     K("InterlockedIncrement", 1, [](ThunkCall& c) {
         auto* p = c.mem.ptr<int32_t>(c.arg(0));

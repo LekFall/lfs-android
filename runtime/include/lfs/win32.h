@@ -176,6 +176,9 @@ public:
     void notify_frame_presented(uint32_t frame) { cur_frame_.store(frame, std::memory_order_relaxed); }
     bool is_driving_active() const;
     CarTelemetry get_car_telemetry() const;
+    bool has_active_remote_connection() const;
+    void poll_wsa_events(int timeout_ms = 0, uint32_t filter_event = 0);
+    uint32_t wait_for_handles(const uint32_t* handles, uint32_t count, bool wait_all, uint32_t timeout_ms);
     bool consume_telemetry_udp(uint32_t ip_be, uint16_t port_host, const void* buf, size_t len);
 
     uint32_t main_hwnd() const { return main_hwnd_; }
@@ -274,19 +277,33 @@ public:
     bool ttf_loaded_ = false;
     void* stb_font_info_ = nullptr; // stbtt_fontinfo*
 
-    // Winsock sockets (guest SOCKET -> host fd)
+    // Winsock sockets (guest SOCKET -> host fd & Microsoft Winsock2 event state)
     struct WsaSocket {
         int fd = -1;
-        uint32_t event_handle = 0;   // WSAEventSelect event object (guest HANDLE)
-        long network_events = 0;     // latched FD_* mask (FD_READ..FD_CLOSE)
-        int64_t connect_started_ms = -1; // non-blocking connect in progress
+        int sock_type = 1; // SOCK_STREAM(1) or SOCK_DGRAM(2)
+        bool non_blocking = false;
+        bool listening = false;
+        bool connect_pending = false;
         bool connected = false;
+        bool close_reported = false;
+        bool read_armed = true;
+        bool write_armed = false;
+        bool accept_armed = true;
+        uint32_t event_handle = 0;       // WSAEventSelect event object (guest HANDLE)
+        uint32_t event_mask = 0;         // requested lNetworkEvents mask
+        uint32_t latched_events = 0;     // latched FD_* mask (masked by event_mask)
+        int32_t latched_errors[10] = {}; // Winsock error codes indexed by FD_*_BIT (0..9)
+        int64_t connect_started_ms = -1;
+        uint32_t peer_ip_be = 0;
+        uint16_t peer_port = 0;
     };
     std::unordered_map<uint32_t, WsaSocket> sockets_;
     uint32_t next_socket_ = 0x400;
-    int last_wsa_error_ = 0;
+    std::unordered_map<uint32_t, int> last_wsa_errors_; // per-thread WSAGetLastError
     uint32_t hostent_buf_addr_ = 0;
     uint32_t inet_ntoa_buf_addr_ = 0;
+    int get_wsa_error(uint32_t tid) const;
+    void set_wsa_error(uint32_t tid, int err);
 
     // Winsock diagnostics (no payloads, no credentials): counters + peer list
     struct WsaDiag {
