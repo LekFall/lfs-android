@@ -7,6 +7,7 @@ work/wineprefix/
 work/build/
 work/tmp/
 work/frames/
+work/frames_*/
 work/third_party/
 work/release/
 work/diag_*/
