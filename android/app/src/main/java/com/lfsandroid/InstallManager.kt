@@ -301,16 +301,22 @@ object InstallManager {
 
         // ---- activate (never delete user data: an existing folder is kept as a backup) ----
         val target = targetDir(ctx)
+        var backup: File? = null
         var note = ""
         if (target.exists()) {
-            val backup = File(target.parentFile, "LFS.backup-" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()))
-            if (!target.renameTo(backup)) {
+            val bk = File(target.parentFile, "LFS.backup-" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()))
+            if (!target.renameTo(bk)) {
                 publish(InstallState(InstallStage.ERROR, error = InstallError.STORAGE, errorDetail = "cannot move existing LFS folder"))
                 return
             }
-            note = backup.name
+            backup = bk
+            note = bk.name
         }
         if (!staging.renameTo(target)) {
+            // Roll back the previous working LFS folder if activation failed so user data is never stranded.
+            if (backup != null && !target.exists()) {
+                backup.renameTo(target)
+            }
             publish(InstallState(InstallStage.ERROR, error = InstallError.STORAGE, errorDetail = "cannot activate installed folder"))
             return
         }

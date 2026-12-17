@@ -189,6 +189,62 @@ int main() {
         std::printf("PASS  errors\n");
     }
 
+    // 7) Symlink traversal inside dest is rejected (both directory symlink and target file symlink)
+    {
+        fs::path outside_dir = tmp / "outside_dir";
+        fs::create_directories(outside_dir);
+        fs::path dest_dir_link = tmp / "sym_dir";
+        fs::create_directories(dest_dir_link);
+        fs::create_directory_symlink(outside_dir, dest_dir_link / "data");
+        lfs::nsis::Options opt;
+        opt.archive_path = data + "/nsis2_ansi.exe";
+        opt.dest_dir = dest_dir_link.string();
+        auto r = lfs::nsis::Extract(opt);
+        CHECK(!r.ok && r.error.find("symlink") != std::string::npos);
+        CHECK(fs::is_empty(outside_dir));
+
+        fs::path outside_file = tmp / "outside_file.txt";
+        { std::ofstream(outside_file) << "keep-untouched"; }
+        fs::path dest_file_link = tmp / "sym_file";
+        fs::create_directories(dest_file_link);
+        fs::create_symlink(outside_file, dest_file_link / "README.txt");
+        opt.dest_dir = dest_file_link.string();
+        auto r2 = lfs::nsis::Extract(opt);
+        CHECK(!r2.ok && r2.error.find("symlink") != std::string::npos);
+        CHECK(Slurp(outside_file) == "keep-untouched");
+        std::printf("PASS  symlink traversal rejected\n");
+    }
+
+    // 8) Content-verified skip_existing detects and repairs same-size corruption
+    {
+        fs::path dest = tmp / "repair";
+        lfs::nsis::Options opt;
+        opt.archive_path = data + "/nsis2_ansi.exe";
+        opt.dest_dir = dest.string();
+        opt.skip_existing = true;
+        auto r1 = lfs::nsis::Extract(opt);
+        CHECK(r1.ok);
+        CHECK(VerifyTree(dest, manifest, mtime) == 0);
+
+        // Corrupt README.txt in-place while preserving exact file size.
+        fs::path target = dest / "README.txt";
+        std::string orig = Slurp(target);
+        CHECK(orig.size() >= 4);
+        std::string bad = orig;
+        bad[0] ^= 0xFF;
+        bad[bad.size() - 1] ^= 0xAA;
+        { std::ofstream f(target, std::ios::binary | std::ios::trunc); f.write(bad.data(), std::streamsize(bad.size())); }
+        CHECK(Slurp(target) != orig);
+
+        auto r2 = lfs::nsis::Extract(opt);
+        CHECK(r2.ok);
+        // README.txt had to be rewritten, while the remaining unique files were byte-verified & skipped.
+        CHECK(r2.files_skipped >= 4 && r2.files_skipped < r2.files);
+        CHECK(Slurp(target) == orig);
+        CHECK(VerifyTree(dest, manifest, mtime) == 0);
+        std::printf("PASS  content-verified skip_existing repair\n");
+    }
+
     fs::remove_all(tmp);
     std::printf("ALL PASSED\n");
     return 0;

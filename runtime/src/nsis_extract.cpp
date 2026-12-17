@@ -446,6 +446,56 @@ bool MkdirAll(const std::string& path, std::string* err) {
     return true;
 }
 
+// Creates relative subdirectories strictly inside base_dir, rejecting any symlink component.
+bool MkdirAllSafe(const std::string& base_dir, const std::string& rel_dir, std::string* err) {
+    if (rel_dir.empty()) return true;
+    std::string cur = base_dir;
+    size_t pos = 0;
+    while (pos <= rel_dir.size()) {
+        size_t next = rel_dir.find('/', pos);
+        if (next == std::string::npos) next = rel_dir.size();
+        std::string comp = rel_dir.substr(pos, next - pos);
+        pos = next + 1;
+        if (comp.empty()) continue;
+        cur += '/';
+        cur += comp;
+        struct stat st;
+        if (lstat(cur.c_str(), &st) == 0) {
+            if (S_ISLNK(st.st_mode)) {
+                *err = "Refusing symlink directory: " + comp;
+                return false;
+            }
+            if (!S_ISDIR(st.st_mode)) {
+                *err = "Not a directory: " + comp;
+                return false;
+            }
+        } else if (mkdir(cur.c_str(), 0755) != 0 && errno != EEXIST) {
+            *err = "Cannot create directory: " + cur + ": " + strerror(errno);
+            return false;
+        } else {
+            if (lstat(cur.c_str(), &st) != 0 || S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+                *err = "Refusing unsafe directory: " + comp;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool WriteAll(int fd, const uint8_t* data, size_t n, std::string* err) {
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = write(fd, data + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            *err = std::string("Write failed: ") + strerror(errno);
+            return false;
+        }
+        off += size_t(w);
+    }
+    return true;
+}
+
 std::string DirName(const std::string& p) {
     size_t i = p.rfind('/');
     return i == std::string::npos ? std::string() : p.substr(0, i);
@@ -561,6 +611,7 @@ Result Extract(const Options& opt) {
 
     uint64_t cursor = 0;  // position inside the data area (after the header)
     std::vector<uint8_t> buf(1 << 18);
+    std::vector<uint8_t> disk_buf(1 << 18);
     for (auto& [pos, paths] : by_pos) {
         if (pos < cursor) return fail("Corrupt archive (overlapping file records)");
         if (!rd.Read(nullptr, pos - cursor, &err)) return fail(err);
@@ -573,29 +624,65 @@ Result Extract(const Options& opt) {
 
         // First path receives the data; further paths (same record) are copies.
         std::string first_full;
-        bool skip_data = false;
         for (size_t pi = 0; pi < paths.size(); pi++) {
             const ParsedItem& it = *paths[pi];
+            std::string rel_dir = DirName(it.path);
+            if (!MkdirAllSafe(dest, rel_dir, &err)) return fail(err);
             std::string full = dest + "/" + it.path;
+            struct stat full_st;
+            if (lstat(full.c_str(), &full_st) == 0 && S_ISLNK(full_st.st_mode)) {
+                return fail("Refusing symlink target: " + it.path);
+            }
             prog.current_file = it.path.c_str();
             if (pi == 0) {
                 first_full = full;
-                struct stat st;
-                if (opt.skip_existing && lstat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
-                    uint64_t(st.st_size) == fsize) {
-                    skip_data = true;
-                    res.files_skipped++;
-                    if (!rd.Read(nullptr, fsize, &err)) return fail(err);
-                    cursor += fsize;
-                    res.bytes += fsize;
-                    prog.files_done++;
-                    continue;
+                // When skip_existing is enabled and an existing regular file has the expected
+                // size, verify its bytes against the solid LZMA stream instead of trusting size alone.
+                int verify_fd = -1;
+                if (opt.skip_existing && lstat(full.c_str(), &full_st) == 0 &&
+                    S_ISREG(full_st.st_mode) && uint64_t(full_st.st_size) == fsize) {
+                    verify_fd = open(full.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
                 }
-                if (!MkdirAll(DirName(full), &err)) return fail(err);
+
                 const std::string part = full + ".lfspart";
-                int fd = open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
-                if (fd < 0) return fail("Cannot create file: " + it.path + ": " + strerror(errno));
+                int out_fd = -1;
+                auto open_part_for_write = [&](uint64_t verified_prefix) -> bool {
+                    out_fd = open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+                    if (out_fd < 0) {
+                        err = "Cannot create file: " + it.path + ": " + strerror(errno);
+                        return false;
+                    }
+                    if (verified_prefix > 0 && verify_fd >= 0) {
+                        if (lseek(verify_fd, 0, SEEK_SET) != 0) {
+                            err = "Cannot rewind existing file for repair: " + it.path;
+                            return false;
+                        }
+                        uint64_t copy_left = verified_prefix;
+                        while (copy_left > 0) {
+                            size_t chunk = size_t(std::min<uint64_t>(copy_left, disk_buf.size()));
+                            ssize_t rr = read(verify_fd, disk_buf.data(), chunk);
+                            if (rr <= 0) {
+                                if (rr < 0 && errno == EINTR) continue;
+                                err = "Cannot read verified prefix for repair: " + it.path;
+                                return false;
+                            }
+                            if (!WriteAll(out_fd, disk_buf.data(), size_t(rr), &err)) return false;
+                            copy_left -= size_t(rr);
+                        }
+                    }
+                    if (verify_fd >= 0) {
+                        close(verify_fd);
+                        verify_fd = -1;
+                    }
+                    return true;
+                };
+
+                if (verify_fd < 0) {
+                    if (!open_part_for_write(0)) return fail(err);
+                }
+
                 uint64_t left = fsize;
+                uint64_t verified_bytes = 0;
                 bool werr = false;
                 std::string rerr;
                 bool rok = true;
@@ -605,65 +692,99 @@ Result Extract(const Options& opt) {
                         rok = false;
                         break;
                     }
-                    size_t off = 0;
-                    while (off < n) {
-                        ssize_t w = write(fd, buf.data() + off, n - off);
-                        if (w < 0) {
-                            if (errno == EINTR) continue;
-                            err = std::string("Write failed: ") + strerror(errno);
+                    if (verify_fd >= 0) {
+                        size_t got = 0;
+                        bool match = true;
+                        while (got < n) {
+                            ssize_t rr = read(verify_fd, disk_buf.data() + got, n - got);
+                            if (rr < 0) {
+                                if (errno == EINTR) continue;
+                                match = false;
+                                break;
+                            }
+                            if (rr == 0) {
+                                match = false;
+                                break;
+                            }
+                            got += size_t(rr);
+                        }
+                        if (match && std::memcmp(buf.data(), disk_buf.data(), n) == 0) {
+                            verified_bytes += n;
+                        } else {
+                            // Content mismatch: switch to atomic rewrite preserving verified prefix.
+                            if (!open_part_for_write(verified_bytes) ||
+                                !WriteAll(out_fd, buf.data(), n, &err)) {
+                                werr = true;
+                                break;
+                            }
+                            prog.bytes_written += verified_bytes + n;
+                        }
+                    } else {
+                        if (!WriteAll(out_fd, buf.data(), n, &err)) {
                             werr = true;
                             break;
                         }
-                        off += size_t(w);
+                        prog.bytes_written += n;
                     }
-                    if (werr) break;
                     left -= n;
-                    prog.bytes_written += n;
                     if (!report(false)) break;
                 }
-                close(fd);
+                if (verify_fd >= 0) {
+                    close(verify_fd);
+                    verify_fd = -1;
+                }
+                if (out_fd >= 0) close(out_fd);
                 if (!rok) {
-                    unlink(part.c_str());
+                    if (out_fd >= 0) unlink(part.c_str());
                     return fail(rerr);
                 }
                 if (werr || cancelled) {
-                    unlink(part.c_str());
+                    if (out_fd >= 0) unlink(part.c_str());
                     if (werr) return fail(err);
                     break;
                 }
                 cursor += fsize;
                 res.bytes += fsize;
-                if (it.mtime_unix) {
-                    struct utimbuf ut;
-                    ut.actime = ut.modtime = time_t(it.mtime_unix);
-                    utime(part.c_str(), &ut);
+                if (out_fd >= 0) {
+                    if (it.mtime_unix) {
+                        struct utimbuf ut;
+                        ut.actime = ut.modtime = time_t(it.mtime_unix);
+                        utime(part.c_str(), &ut);
+                    }
+                    if (rename(part.c_str(), full.c_str()) != 0)
+                        return fail("Cannot finalize file: " + it.path + ": " + strerror(errno));
+                } else {
+                    res.files_skipped++;
                 }
-                if (rename(part.c_str(), full.c_str()) != 0)
-                    return fail("Cannot finalize file: " + it.path + ": " + strerror(errno));
                 prog.files_done++;
             } else {
-                // Duplicate target for the same data record: copy.
-                if (!MkdirAll(DirName(full), &err)) return fail(err);
-                FILE* in = fopen(first_full.c_str(), "rb");
-                if (!in) {
-                    if (skip_data) continue;
-                    return fail("Cannot read back extracted file");
+                // Duplicate target for the same data record: copy safely without following symlinks.
+                int in_fd = open(first_full.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+                if (in_fd < 0) {
+                    return fail("Cannot read back extracted file: " + it.path);
                 }
                 const std::string part = full + ".lfspart";
-                FILE* out = fopen(part.c_str(), "wb");
-                if (!out) {
-                    fclose(in);
-                    return fail("Cannot create file: " + it.path);
+                int out_fd = open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+                if (out_fd < 0) {
+                    close(in_fd);
+                    return fail("Cannot create file: " + it.path + ": " + strerror(errno));
                 }
-                size_t n;
                 bool ok = true;
-                while ((n = fread(buf.data(), 1, buf.size(), in)) > 0)
-                    if (fwrite(buf.data(), 1, n, out) != n) {
+                for (;;) {
+                    ssize_t n = read(in_fd, buf.data(), buf.size());
+                    if (n < 0) {
+                        if (errno == EINTR) continue;
                         ok = false;
                         break;
                     }
-                fclose(in);
-                if (fclose(out) != 0) ok = false;
+                    if (n == 0) break;
+                    if (!WriteAll(out_fd, buf.data(), size_t(n), &err)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                close(in_fd);
+                if (close(out_fd) != 0) ok = false;
                 if (!ok || rename(part.c_str(), full.c_str()) != 0) {
                     unlink(part.c_str());
                     return fail("Cannot copy file: " + it.path);
