@@ -20,7 +20,8 @@ class TouchControlsView(
     private val onControlsChanged: (steer: Float, throttle: Float, brake: Float, clutch: Float, handbrake: Float, buttons: Int) -> Unit,
     private val onMenuTouch: (action: Int, normX: Float, normY: Float) -> Unit,
     private val onQuickKey: (vk: Int, down: Boolean) -> Unit,
-    private val onExitRequested: () -> Unit
+    private val onExitRequested: () -> Unit,
+    private val onKeyboardRequested: () -> Unit = {}
 ) : View(context) {
 
     var menuTouchMode: Boolean = true
@@ -64,6 +65,7 @@ class TouchControlsView(
     private val rectEscBtn = RectF()
     private val rectCamBtn = RectF()
     private val rectResetBtn = RectF()
+    private val rectKbBtn = RectF()
 
     private val rectSteerZone = RectF()
     private val rectSteerLeft = RectF()
@@ -116,6 +118,7 @@ class TouchControlsView(
         rectEscBtn.set(rectModeBtn.right + pad * 0.6f, pad, rectModeBtn.right + pad * 0.6f + wf * 0.08f, pad + topH)
         rectCamBtn.set(rectEscBtn.right + pad * 0.6f, pad, rectEscBtn.right + pad * 0.6f + wf * 0.08f, pad + topH)
         rectResetBtn.set(rectCamBtn.right + pad * 0.6f, pad, rectCamBtn.right + pad * 0.6f + wf * 0.09f, pad + topH)
+        rectKbBtn.set(rectResetBtn.right + pad * 0.6f, pad, rectResetBtn.right + pad * 0.6f + wf * 0.07f, pad + topH)
 
         // Left steering region
         val steerW = wf * 0.34f
@@ -151,6 +154,7 @@ class TouchControlsView(
         drawPill(canvas, rectEscBtn, "ESC", Color.argb(145, 45, 52, 65))
         drawPill(canvas, rectCamBtn, "CAM", Color.argb(145, 45, 52, 65))
         drawPill(canvas, rectResetBtn, "RESET", Color.argb(145, 45, 52, 65))
+        drawPill(canvas, rectKbBtn, "KB", Color.argb(145, 45, 65, 95))
 
         if (settings.showFps) {
             paintText.textAlign = Paint.Align.RIGHT
@@ -268,15 +272,19 @@ class TouchControlsView(
                 return true
             }
             if (rectEscBtn.contains(x, y)) {
-                onQuickKey(0x1B, true); postDelayed({ onQuickKey(0x1B, false) }, 60)
+                onQuickKey(0x1B, true); postDelayed({ onQuickKey(0x1B, false) }, 140)
                 return true
             }
             if (rectCamBtn.contains(x, y)) {
-                onQuickKey('V'.code, true); postDelayed({ onQuickKey('V'.code, false) }, 60)
+                onQuickKey('V'.code, true); postDelayed({ onQuickKey('V'.code, false) }, 140)
                 return true
             }
             if (rectResetBtn.contains(x, y)) {
-                onQuickKey(0x20, true); postDelayed({ onQuickKey(0x20, false) }, 80)
+                onQuickKey(0x20, true); postDelayed({ onQuickKey(0x20, false) }, 140)
+                return true
+            }
+            if (rectKbBtn.contains(x, y)) {
+                onKeyboardRequested()
                 return true
             }
         }
@@ -317,14 +325,15 @@ class TouchControlsView(
                         clutchPointerId = pid; clutchVal = pedalAmount(rectClutch, y)
                     }
                     rectHandbrake.contains(x, y) -> {
-                        handbrakePointerId = pid; handbrakeVal = 1f; buttonsMask = buttonsMask or (1 shl 2)
+                        handbrakePointerId = pid; handbrakeVal = 1f; buttonsMask = buttonsMask or (1 shl 0)
+                        onQuickKey('Q'.code, true)
                     }
                     rectShiftUp.contains(x, y) -> {
-                        shiftUpPointerId = pid; buttonsMask = buttonsMask or (1 shl 0)
+                        shiftUpPointerId = pid; buttonsMask = buttonsMask or (1 shl 4)
                         onQuickKey('S'.code, true)
                     }
                     rectShiftDown.contains(x, y) -> {
-                        shiftDownPointerId = pid; buttonsMask = buttonsMask or (1 shl 1)
+                        shiftDownPointerId = pid; buttonsMask = buttonsMask or (1 shl 5)
                         onQuickKey('X'.code, true)
                     }
                 }
@@ -364,14 +373,15 @@ class TouchControlsView(
                     clutchPointerId = -1; clutchVal = 0f
                 }
                 if (pid == handbrakePointerId || action == MotionEvent.ACTION_CANCEL) {
-                    handbrakePointerId = -1; handbrakeVal = 0f; buttonsMask = buttonsMask and (1 shl 2).inv()
+                    handbrakePointerId = -1; handbrakeVal = 0f; buttonsMask = buttonsMask and (1 shl 0).inv()
+                    onQuickKey('Q'.code, false)
                 }
                 if (pid == shiftUpPointerId || action == MotionEvent.ACTION_CANCEL) {
-                    shiftUpPointerId = -1; buttonsMask = buttonsMask and (1 shl 0).inv()
+                    shiftUpPointerId = -1; buttonsMask = buttonsMask and (1 shl 4).inv()
                     onQuickKey('S'.code, false)
                 }
                 if (pid == shiftDownPointerId || action == MotionEvent.ACTION_CANCEL) {
-                    shiftDownPointerId = -1; buttonsMask = buttonsMask and (1 shl 1).inv()
+                    shiftDownPointerId = -1; buttonsMask = buttonsMask and (1 shl 5).inv()
                     onQuickKey('X'.code, false)
                 }
             }

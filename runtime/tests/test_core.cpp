@@ -378,6 +378,275 @@ int main() {
 
         mem.heap_free(xd);
         std::printf("[PASS] Test 5: x87 FP64 rounding/trunc/overflow/non-comm/fldt/transcendentals/fxtract/fprem/fcomip/fsave/fxam/fcmov passed\n");
+
+        // Test 6: Exhaustive flat-arena memory, inline FP64/FP32/FIOP/FIST16/32 boundaries,
+        // inline JCC_P parity, SAHF, fcomi/fcompp/fucompp, and fast rep movs/stos (incl. overlap & STD)
+        uint32_t t6 = mem.heap_alloc(4096, true);
+        CHECK(t6 != 0);
+        // 6a. Flat memory unaligned 8/16/32/64 signed & unsigned loads/stores
+        mem.write<int8_t>(t6 + 1, -42);
+        mem.write<int16_t>(t6 + 3, -12345);
+        mem.write<uint32_t>(t6 + 7, 0xDEADBEEFu);
+        p.clear();
+        pb({0x0F, 0xBE, 0x05}); p32(t6 + 1); // movsx eax, byte [t6+1]
+        pb({0xA3});             p32(t6 + 16);// mov [t6+16], eax -> -42
+        pb({0x0F, 0xB6, 0x05}); p32(t6 + 1); // movzx eax, byte [t6+1]
+        pb({0xA3});             p32(t6 + 20);// mov [t6+20], eax -> 214
+        pb({0x0F, 0xBF, 0x05}); p32(t6 + 3); // movsx eax, word [t6+3]
+        pb({0xA3});             p32(t6 + 24);// mov [t6+24], eax -> -12345
+        pb({0x0F, 0xB7, 0x05}); p32(t6 + 3); // movzx eax, word [t6+3]
+        pb({0xA3});             p32(t6 + 28);// mov [t6+28], eax -> 53191
+        pb({0xA1});             p32(t6 + 7); // mov eax, [t6+7]
+        pb({0xA3});             p32(t6 + 33);// mov [t6+33], eax (unaligned store)
+        pb({0xC3});
+        run_x86(p);
+        CHECK(mem.read<int32_t>(t6 + 16) == -42);
+        CHECK(mem.read<uint32_t>(t6 + 20) == 214u);
+        CHECK(mem.read<int32_t>(t6 + 24) == -12345);
+        CHECK(mem.read<uint32_t>(t6 + 28) == 53191u);
+        CHECK(mem.read<uint32_t>(t6 + 33) == 0xDEADBEEFu);
+
+        // 6b. Inline fist16/32 exact boundary checks & fiop m16/m32 & fcompp/fucompp + inline JP/JNP & SAHF
+        mem.write<double>(t6 + 64, 2147483647.0);   // exact INT32_MAX
+        mem.write<double>(t6 + 72, 2147483648.0);   // INT32_MAX + 1 -> indef 0x80000000
+        mem.write<double>(t6 + 80, -2147483648.0);  // exact INT32_MIN
+        mem.write<double>(t6 + 88, -2147483649.0);  // INT32_MIN - 1 -> indef 0x80000000
+        mem.write<double>(t6 + 96, 32767.0);        // exact INT16_MAX
+        mem.write<double>(t6 + 104, 32768.0);       // INT16_MAX + 1 -> indef 0x8000
+        mem.write<double>(t6 + 112, -32768.0);      // exact INT16_MIN
+        mem.write<double>(t6 + 120, -32769.0);      // INT16_MIN - 1 -> indef 0x8000
+        mem.write<double>(t6 + 128, NAN);
+        mem.write<int16_t>(t6 + 136, -7);
+        mem.write<int32_t>(t6 + 140, 3);
+        mem.write<int64_t>(t6 + 144, -1000000000000LL);
+        mem.write<uint16_t>(t6 + 152, 0x027F); // RC_NEAR
+        mem.write<uint16_t>(t6 + 154, 0x067F); // RC_DOWN (-inf)
+        mem.write<uint16_t>(t6 + 156, 0x0A7F); // RC_UP (+inf)
+        mem.write<double>(t6 + 160, -2147483648.5); // floor -> overflow -> indef!
+        mem.write<double>(t6 + 168, 2147483647.5);  // ceil -> overflow -> indef!
+        p.clear();
+        pb({0xD9, 0x2D}); p32(t6 + 152); // fldcw RC_NEAR
+        pb({0xDD, 0x05}); p32(t6 + 64);  pb({0xDB, 0x1D}); p32(t6 + 200); // 2147483647
+        pb({0xDD, 0x05}); p32(t6 + 72);  pb({0xDB, 0x1D}); p32(t6 + 204); // indef
+        pb({0xDD, 0x05}); p32(t6 + 80);  pb({0xDB, 0x1D}); p32(t6 + 208); // -2147483648
+        pb({0xDD, 0x05}); p32(t6 + 88);  pb({0xDB, 0x1D}); p32(t6 + 212); // indef
+        pb({0xDD, 0x05}); p32(t6 + 96);  pb({0xDF, 0x1D}); p32(t6 + 216); // int16 32767
+        pb({0xDD, 0x05}); p32(t6 + 104); pb({0xDF, 0x1D}); p32(t6 + 218); // int16 indef 0x8000
+        pb({0xDD, 0x05}); p32(t6 + 112); pb({0xDF, 0x1D}); p32(t6 + 220); // int16 -32768
+        pb({0xDD, 0x05}); p32(t6 + 120); pb({0xDF, 0x1D}); p32(t6 + 222); // int16 indef 0x8000
+        pb({0xDD, 0x05}); p32(t6 + 128); pb({0xDF, 0x1D}); p32(t6 + 224); // int16 NaN -> 0x8000
+        // Floor/ceil overflow edge checks
+        pb({0xD9, 0x2D}); p32(t6 + 154); // RC_DOWN
+        pb({0xDD, 0x05}); p32(t6 + 160); pb({0xDB, 0x1D}); p32(t6 + 228); // indef
+        pb({0xD9, 0x2D}); p32(t6 + 156); // RC_UP
+        pb({0xDD, 0x05}); p32(t6 + 168); pb({0xDB, 0x1D}); p32(t6 + 232); // indef
+        pb({0xD9, 0x2D}); p32(t6 + 152); // restore RC_NEAR
+        // fild m16 (-7) * fimul m32 (3) = -21; fild m64 (-1e12)
+        pb({0xDF, 0x05}); p32(t6 + 136); // fild word [-7]
+        pb({0xDA, 0x0D}); p32(t6 + 140); // fimul dword [3] -> -21.0
+        pb({0xDD, 0x1D}); p32(t6 + 240); // fstp qword -> -21.0
+        pb({0xDF, 0x2D}); p32(t6 + 144); // fild qword [-1e12]
+        pb({0xDD, 0x1D}); p32(t6 + 248); // fstp qword -> -1e12
+        // Classic MSVC x87 compare idioms:
+        // (1) fcompp (5.0 vs 10.0: ST0=5 < ST1=10 -> C0=1, ah&0x41 = 0x01 -> odd parity -> JNP taken!)
+        mem.write<float>(t6 + 256, 10.0f);
+        mem.write<float>(t6 + 260, 5.0f);
+        pb({0xD9, 0x05}); p32(t6 + 256); // fld 10.0f (ST1)
+        pb({0xD9, 0x05}); p32(t6 + 260); // fld 5.0f  (ST0)
+        pb({0xDE, 0xD9});                // fcompp (5 < 10 -> fpus=0x0100)
+        pb({0xDF, 0xE0});                // fnstsw ax
+        pb({0xF6, 0xC4, 0x41});          // test ah, 0x41 -> result=0x01 (odd parity -> PF=0)
+        pb({0x0F, 0x9B, 0xC0});          // setnp al -> 1
+        pb({0x0F, 0xB6, 0xC0});          // movzx eax, al
+        pb({0xA3}); p32(t6 + 264);       // [t6+264] = 1
+        // (2) fcomp + fnstsw ax + sahf + jb (5 < 10 -> CF=1 -> setb=1)
+        pb({0xD9, 0x05}); p32(t6 + 260); // fld 5.0f
+        pb({0xD8, 0x1D}); p32(t6 + 256); // fcomps 10.0f -> C0=1 (0x0100)
+        pb({0xDF, 0xE0});                // fnstsw ax
+        pb({0x9E});                      // sahf (CF=1, ZF=0, PF=0)
+        pb({0x0F, 0x92, 0xC0});          // setb al -> 1
+        pb({0x0F, 0xB6, 0xC0});
+        pb({0xA3}); p32(t6 + 268);       // [t6+268] = 1
+        pb({0xC3});
+        run_x86(p);
+        CHECK(mem.read<int32_t>(t6 + 200) == 2147483647);
+        CHECK(mem.read<uint32_t>(t6 + 204) == 0x80000000u);
+        CHECK(mem.read<int32_t>(t6 + 208) == (-2147483647 - 1));
+        CHECK(mem.read<uint32_t>(t6 + 212) == 0x80000000u);
+        CHECK(mem.read<int16_t>(t6 + 216) == 32767);
+        CHECK(mem.read<uint16_t>(t6 + 218) == 0x8000u);
+        CHECK(mem.read<int16_t>(t6 + 220) == -32768);
+        CHECK(mem.read<uint16_t>(t6 + 222) == 0x8000u);
+        CHECK(mem.read<uint16_t>(t6 + 224) == 0x8000u);
+        CHECK(mem.read<uint32_t>(t6 + 228) == 0x80000000u);
+        CHECK(mem.read<uint32_t>(t6 + 232) == 0x80000000u);
+        CHECK(std::fabs(mem.read<double>(t6 + 240) - (-21.0)) < 1e-12);
+        CHECK(std::fabs(mem.read<double>(t6 + 248) - (-1000000000000.0)) < 1e-6);
+        CHECK(mem.read<uint32_t>(t6 + 264) == 1u);
+        CHECK(mem.read<uint32_t>(t6 + 268) == 1u);
+
+        // 6c. Fast rep stosd / rep movsd (non-overlap, backward STD, AND forward-overlap repeating byte!)
+        p.clear();
+        // rep stosd 16 dwords of 0xCAFEBABE at t6+512
+        pb({0xFC});                      // cld
+        pb({0xB8}); p32(0xCAFEBABEu);    // mov eax, 0xCAFEBABE
+        pb({0xBF}); p32(t6 + 512);       // mov edi, t6+512
+        pb({0xB9}); p32(16);             // mov ecx, 16
+        pb({0xF3, 0xAB});                // rep stosd
+        // rep movsd 16 dwords from t6+512 -> t6+640
+        pb({0xBE}); p32(t6 + 512);       // mov esi, t6+512
+        pb({0xBF}); p32(t6 + 640);       // mov edi, t6+640
+        pb({0xB9}); p32(16);             // mov ecx, 16
+        pb({0xF3, 0xA5});                // rep movsd
+        // Forward overlapping rep movsb: [t6+800] = 0x5A, esi=t6+800, edi=t6+801, ecx=15 -> fills 16 bytes with 0x5A!
+        pb({0xC6, 0x05}); p32(t6 + 800); pb({0x5A});
+        pb({0xBE}); p32(t6 + 800);
+        pb({0xBF}); p32(t6 + 801);
+        pb({0xB9}); p32(15);
+        pb({0xF3, 0xA4});                // rep movsb
+        // Backward STD rep movsd: 4 dwords from t6+912 down to t6+928
+        mem.write<uint32_t>(t6 + 900, 11); mem.write<uint32_t>(t6 + 904, 22);
+        mem.write<uint32_t>(t6 + 908, 33); mem.write<uint32_t>(t6 + 912, 44);
+        pb({0xFD});                      // std
+        pb({0xBE}); p32(t6 + 912);
+        pb({0xBF}); p32(t6 + 920);       // overlapping shift +8 bytes upward!
+        pb({0xB9}); p32(4);
+        pb({0xF3, 0xA5});                // rep movsd backwards
+        pb({0xFC});                      // cld
+        pb({0xC3});
+        run_x86(p);
+        for (uint32_t i = 0; i < 16; ++i) {
+            CHECK(mem.read<uint32_t>(t6 + 512 + i * 4) == 0xCAFEBABEu);
+            CHECK(mem.read<uint32_t>(t6 + 640 + i * 4) == 0xCAFEBABEu);
+            CHECK(mem.read<uint8_t>(t6 + 800 + i) == 0x5A);
+        }
+        CHECK(mem.read<uint32_t>(t6 + 908) == 11);
+        CHECK(mem.read<uint32_t>(t6 + 912) == 22);
+        CHECK(mem.read<uint32_t>(t6 + 916) == 33);
+        CHECK(mem.read<uint32_t>(t6 + 920) == 44);
+        mem.heap_free(t6);
+        std::printf("[PASS] Test 6: Flat-arena mem, inline FP64/FIOP/FIST16/32 boundaries, JCC_P/SAHF, and fast rep movs/stos passed\n");
+
+        // Test 7: 10,000-tick (100 seconds @ 100 Hz) Vehicle Physics Accuracy Check
+        // Compares Inline FP64 JIT execution against both:
+        //   (a) 64-bit IEEE-754 double (standard Win32 0x027F FPCW) -> exact match
+        //   (b) 80-bit x87 extended long double -> relative drift check
+        uint32_t t7 = mem.heap_alloc(1024, true);
+        CHECK(t7 != 0);
+        // State floats at t7+0..20: x, vx, z, vz, susp_y, susp_vy
+        // Constants at t7+32..68: dt=0.01f, mass_inv=1/600.0f, drag=0.42f, drive_f=2800.0f,
+        //                         k_spring=48000.0f, c_damp=3400.0f, lat_k=950.0f, zero=0.0f
+        const float dt_f = 0.01f, inv_m = 1.0f / 600.0f, drag_f = 0.42f, drive_f = 2800.0f;
+        const float k_sp = 48000.0f, c_dp = 3400.0f, lat_k = 950.0f, bump_f = 180.0f;
+        mem.write<float>(t7 + 0, 0.0f);   // x
+        mem.write<float>(t7 + 4, 15.0f);  // vx
+        mem.write<float>(t7 + 8, 0.0f);   // z
+        mem.write<float>(t7 + 12, 2.5f);  // vz
+        mem.write<float>(t7 + 16, 0.04f); // susp_y
+        mem.write<float>(t7 + 20, 0.0f);  // susp_vy
+        mem.write<float>(t7 + 32, dt_f);
+        mem.write<float>(t7 + 36, inv_m);
+        mem.write<float>(t7 + 40, drag_f);
+        mem.write<float>(t7 + 44, drive_f);
+        mem.write<float>(t7 + 48, k_sp);
+        mem.write<float>(t7 + 52, c_dp);
+        mem.write<float>(t7 + 56, lat_k);
+        mem.write<float>(t7 + 60, bump_f);
+
+        p.clear();
+        pb({0xB9}); p32(10000); // mov ecx, 10000
+        size_t loop_off = p.size();
+        // speed = sqrt(vx*vx + vz*vz)
+        pb({0xD9, 0x05}); p32(t7 + 4);  // fld vx
+        pb({0xD8, 0x0D}); p32(t7 + 4);  // fmuls vx
+        pb({0xD9, 0x05}); p32(t7 + 12); // fld vz
+        pb({0xD8, 0x0D}); p32(t7 + 12); // fmuls vz
+        pb({0xDE, 0xC1});               // faddp st(1), st(0)
+        pb({0xD9, 0xFA});               // fsqrt -> ST0 = speed
+        pb({0xD9, 0x1D}); p32(t7 + 24); // fstp speed
+        // ax = (drive_f - drag * speed * vx) * inv_m; vx += ax * dt; x += vx * dt
+        pb({0xD9, 0x05}); p32(t7 + 44); // fld drive_f
+        pb({0xD9, 0x05}); p32(t7 + 40); // fld drag
+        pb({0xD8, 0x0D}); p32(t7 + 24); // fmuls speed
+        pb({0xD8, 0x0D}); p32(t7 + 4);  // fmuls vx
+        pb({0xDE, 0xE9});               // fsubp st(1), st(0) -> drive - drag*speed*vx
+        pb({0xD8, 0x0D}); p32(t7 + 36); // fmuls inv_m
+        pb({0xD8, 0x0D}); p32(t7 + 32); // fmuls dt
+        pb({0xD8, 0x05}); p32(t7 + 4);  // fadds vx
+        pb({0xD9, 0x15}); p32(t7 + 4);  // fsts vx (keep on stack)
+        pb({0xD8, 0x0D}); p32(t7 + 32); // fmuls dt
+        pb({0xD8, 0x05}); p32(t7 + 0);  // fadds x
+        pb({0xD9, 0x1D}); p32(t7 + 0);  // fstps x
+        // az = (-lat_k * vz / (speed + 1.0? use speed)) * inv_m; vz += az * dt; z += vz * dt
+        pb({0xD9, 0x05}); p32(t7 + 12); // fld vz
+        pb({0xD8, 0x0D}); p32(t7 + 56); // fmuls lat_k
+        pb({0xD9, 0xE0});               // fchs
+        pb({0xD8, 0x35}); p32(t7 + 24); // fdivs speed
+        pb({0xD8, 0x0D}); p32(t7 + 36); // fmuls inv_m
+        pb({0xD8, 0x0D}); p32(t7 + 32); // fmuls dt
+        pb({0xD8, 0x05}); p32(t7 + 12); // fadds vz
+        pb({0xD9, 0x15}); p32(t7 + 12); // fsts vz
+        pb({0xD8, 0x0D}); p32(t7 + 32); // fmuls dt
+        pb({0xD8, 0x05}); p32(t7 + 8);  // fadds z
+        pb({0xD9, 0x1D}); p32(t7 + 8);  // fstps z
+        // Suspension spring-damper: ay = (bump - k*y - c*vy) * inv_m; vy += ay*dt; y += vy*dt
+        pb({0xD9, 0x05}); p32(t7 + 60); // fld bump
+        pb({0xD9, 0x05}); p32(t7 + 48); // fld k_sp
+        pb({0xD8, 0x0D}); p32(t7 + 16); // fmuls susp_y
+        pb({0xDE, 0xE9});               // fsubp -> bump - k*y
+        pb({0xD9, 0x05}); p32(t7 + 52); // fld c_dp
+        pb({0xD8, 0x0D}); p32(t7 + 20); // fmuls susp_vy
+        pb({0xDE, 0xE9});               // fsubp -> bump - k*y - c*vy
+        pb({0xD8, 0x0D}); p32(t7 + 36); // fmuls inv_m
+        pb({0xD8, 0x0D}); p32(t7 + 32); // fmuls dt
+        pb({0xD8, 0x05}); p32(t7 + 20); // fadds susp_vy
+        pb({0xD9, 0x15}); p32(t7 + 20); // fsts susp_vy
+        pb({0xD8, 0x0D}); p32(t7 + 32); // fmuls dt
+        pb({0xD8, 0x05}); p32(t7 + 16); // fadds susp_y
+        pb({0xD9, 0x1D}); p32(t7 + 16); // fstps susp_y
+        // dec ecx; jnz loop
+        pb({0x49});                     // dec ecx
+        int32_t rel = static_cast<int32_t>(loop_off) - static_cast<int32_t>(p.size() + 6);
+        pb({0x0F, 0x85}); p32(static_cast<uint32_t>(rel));
+        pb({0xC3});
+        run_x86(p);
+
+        float jit_x = mem.read<float>(t7 + 0);
+        float jit_vx = mem.read<float>(t7 + 4);
+        float jit_z = mem.read<float>(t7 + 8);
+        float jit_sy = mem.read<float>(t7 + 16);
+
+        // Reference 1: Win32 0x027F 53-bit double (native Windows x87 precision)
+        auto run_ref = [&]<typename Real>() {
+            float x = 0.0f, vx = 15.0f, z = 0.0f, vz = 2.5f, sy = 0.04f, svy = 0.0f;
+            for (int i = 0; i < 10000; ++i) {
+                float speed = static_cast<float>(std::sqrt(Real(vx) * Real(vx) + Real(vz) * Real(vz)));
+                Real nvx = Real(vx) + ((Real(drive_f) - Real(drag_f) * Real(speed) * Real(vx)) * Real(inv_m)) * Real(dt_f);
+                vx = static_cast<float>(nvx);
+                x = static_cast<float>(Real(x) + nvx * Real(dt_f));
+                Real nvz = Real(vz) + ((-Real(vz) * Real(lat_k)) / Real(speed) * Real(inv_m)) * Real(dt_f);
+                vz = static_cast<float>(nvz);
+                z = static_cast<float>(Real(z) + nvz * Real(dt_f));
+                Real nvy = Real(svy) + ((Real(bump_f) - Real(k_sp) * Real(sy) - Real(c_dp) * Real(svy)) * Real(inv_m)) * Real(dt_f);
+                svy = static_cast<float>(nvy);
+                sy = static_cast<float>(Real(sy) + nvy * Real(dt_f));
+            }
+            return std::tuple<float, float, float, float>{x, vx, z, sy};
+        };
+        auto [d64_x, d64_vx, d64_z, d64_sy] = run_ref.template operator()<double>();
+        auto [e80_x, e80_vx, e80_z, e80_sy] = run_ref.template operator()<long double>();
+
+        CHECK(jit_x == d64_x);
+        CHECK(jit_vx == d64_vx);
+        CHECK(jit_z == d64_z);
+        CHECK(jit_sy == d64_sy);
+        double rel_err_x = std::fabs(static_cast<double>(jit_x - e80_x)) / std::max(1.0, std::fabs(static_cast<double>(e80_x)));
+        double rel_err_sy = std::fabs(static_cast<double>(jit_sy - e80_sy)) / std::max(1e-6, std::fabs(static_cast<double>(e80_sy)));
+        CHECK(rel_err_x < 1e-6);
+        CHECK(rel_err_sy < 1e-5);
+        mem.heap_free(t7);
+        std::printf("[PASS] Test 7: 10,000-tick (100s @ 100Hz) physics accuracy: x=%.4fm (bit-exact vs Win32 FP64; rel drift vs 80-bit=%.2e, susp=%.2e)\n",
+                    jit_x, rel_err_x, rel_err_sy);
     }
 
     return 0;

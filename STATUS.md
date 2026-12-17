@@ -1,21 +1,26 @@
 # STATUS.md
 
-Updated: 2026-12-17 10:12 +07 (`v0.1.0-alpha.4`)
+Updated: 2026-12-17 11:30 +07 (`v0.1.0-alpha.5`)
 
-## Done (`v0.1.0-alpha.4`)
-- **Unicorn 2.0.1 x87 FP64 & SoftMMU Performance Overhaul (`scripts/patch_unicorn.py`, commit `17a5bb7`)**:
-  - Hardware IEEE-754 FP64 x87 backend (`double f64` in 16-byte `union FPReg`, exact `floatx80 <-> double` conversion at `UC_X86_REG_ST0..ST7` & `fldt`/`fstt`/`fsave`/`frstor`/`fxsave`/`fxrstor`, `FPU_RC_*` rounding), **`TCG_CALL_NO_RWG`** on all pure x87 helpers, **fused single-call memory/pop helpers**, inline TCG stack/move/const/sign/`fnstsw`, removal of dead `update_fip`/`update_fdp` stores, plus `cputlb.c` W^X fast-path stores and 2048-entry default TLB.
-  - **Measured speedup**: 100 Hz physics tick dropped **`19.6 ms → 5.9–6.3 ms`** ($p \approx 0.60 < 1.0$, eliminating the divergent catch-up collapse!), `Rebuilding` dropped **`~480s → ~30–35s`** (~14× faster than alpha.2), Frame 1 boot **`6055ms → ~1000ms`**, Main Menu CPU **`2.6–4.2 ms/frame`**.
-  - Verified by `test_core` **5/5** (including comprehensive x87 rounding/trunc/overflow/non-comm/`fldt`/transcendentals/`fxtract`/`fprem`/`fcomip`/`fsave`/`fxam`/`fcmov` suite).
-- **All 6 Asphalt & Shadow Rendering Fixes + GLES/VRAM Overhaul (commit `25697ed`)**:
-  - Removed alpha.3 `last_gl_prog_` uniform-skip regression; added `D3DFMT_G16R16 → GL_RG16_EXT / GL_RG16F` high-precision car shadow maps; implemented full `StretchRect` `pSourceRect`/`pDestRect`/`Filter`/Y-flip blits; added full DDS mip chain decoding + exact opaque DXT1 (`GL_RGB565`) + Android `>=2048` mip1 cap (**VRAM `~1,290 MB → 448.2 MB`** with full mipmaps); enabled GLES 3.0 Sampler Objects + 8× anisotropy + GLES 3.2 `GL_CLAMP_TO_BORDER`; added `invariant gl_Position;`; split opaque (no `discard`) vs alpha-test fragment shaders; trimmed varyings & constant register uploads; added 2 MB/512 KB streaming ring VBO/IBO (**`14.56 MB → 725 KB`** on `3d=2`); added `GL_PROGRAM_BINARY_RETRIEVABLE_HINT` + lazy `glCompileShader` + atomic binary shader cache (**`19/19` warm cache hits, `0` misses**); added `glInvalidateFramebuffer` and removed redundant `glFlush()`.
-  - Visually verified on `work/frames_a4/frame_3d_001.png` and `frame_3d_003.png`: smooth antialiased asphalt with tire marks, crisp real-time car shadows, zero shader errors.
-- **Concurrency, RT-Safe Audio, Telemetry, Watchdog & Android Lifecycle (commit `5ca3635`)**:
-  - Lock-free `ThunkTable::get_by_id()`; single-thread `CriticalSection` fast-path; RT-safe pre-allocated `mix_accum_` + `DuplicateSoundBuffer` `refcount = 1` in `dsound8.cpp`; `LfsRuntime` `lifecycle_mtx_` eliminating `nativeStop()` vs `shutdown()` UAF race; safe `nativeDetachSurface()` / `egl_mtx` preventing `ANativeWindow` use-after-destroy & UI-thread ANR.
-  - Per-frame `[TELEM]` logging (first 15 3D frames, slow frames `>= 150ms`, every 60 frames) + 1s-tick game-thread **watchdog** (logs stall trace every 3s + HUD `STALL Xs` alert) + full `--pid` `logcat` & `<cacheDir>/shaders/` inventory in `MainActivity.kt` diagnostics export.
+## Done (`v0.1.0-alpha.5`)
+- **Diagnosed `alpha.4` Helio G99 FPS Drop (`3.7 -> 0.7 FPS`) via Telemetry + 2000 Hz `SIGPROF` + ARM64 TCG Audit**:
+  - Confirmed Mali-G57 GLES (`8.05 ms`), Swap (`2.32 ms`), and warm binary shader cache (`19/19` hits) were fast; **98.04%** of frame time (`656.86 ms`) was Guest CPU.
+  - Proved stationary countdown converged (`p = 0.826`, `3.7 FPS`), then green-light moving-pack physics at `3d=25` crossed `10.0 ms/tick` (`p > 1.0`), re-triggering the 100 Hz catch-up spiral (`0.7 FPS`).
+  - `SIGPROF` proved **53.6%** of Guest CPU was in C helper calls for 10 scalar x87 FP ops (`0.03%` TB compile/flush); ARM64 audit exposed 13-insn SoftMMU loads/stores splitting `tcg_optimize()`, idle FP regs, disabled cross-page TB chaining, and `BL` RAS corruption on `exit_tb`.
+- **Stage-2 Unicorn 2.0.1 ARM64 + x86-64 TCG JIT Overhaul (`scripts/patch_unicorn_jit.py`, `memory.cpp`, `cpu_unicorn.cpp`)**:
+  - Contiguous **4 GiB `PROT_NONE | MAP_NORESERVE` flat memory arena** (`uc_set_flat_mem_base`, `x28` on AArch64 / `R15` on x86-64) with zero-clobber **1-instruction `LDR/STR [x28, wAddr, UXTW]`** memory ops and full `tcg_optimize()` preservation (retains `LFS_NO_FLAT_MEM=1` SoftMMU fallback).
+  - **4 zero-clobber native hardware FP64/FP32 TCG opcodes** (`fp64_slot_op`, `fp64_flat_op`, `fp64_cmp_op`, `fp64_fist_i32`) for both AArch64 (all 25+ ARMv8.0-A encodings verified bit-for-bit with NDK `llvm-objdump`) and x86-64 SSE2, with `cpu_fpstt` as a TCG global register, full `FPU_RC_*` rounding, and exact `0x80000000`/`0x8000` indefinite on overflow/NaN.
+  - Cross-page direct TB chaining, `TB_JMP_CACHE_BITS` `12 -> 14`, AArch64 `tcg_out_goto_long` `BL -> B` fix, inline `JCC_P`/`SAHF`, and fast `helper_rep_movs_flat`/`helper_rep_stos_flat`.
+  - **Measured speedup (Linux x86-64 Xeon)**: Multi-car physics `C_tick` **`5.9–6.3 ms -> 1.84 ms`** (`p = 0.1835`, **3.3× faster than `alpha.4`**, **10.7× faster than `alpha.3`**); solo XF GTI physics **`0.54–0.59 ms/tick`** (`p = 0.054–0.059`); `3d=1` Guest CPU **`557.9 ms -> 166–173 ms`** (**3.2×**); `Rebuilding` **`~35 s -> ~20.2 s`**; Main Menu **`0.3–1.4 ms/frame`**; C helper share dropped **`58.1% -> 4.2%`** (**32.6× reduction**, 0% in inline x87).
+- **Verified Original Physics Accuracy & Regression Tests**:
+  - `test_core` **7/7 PASSED** in both Flat Arena and SoftMMU fallback (`LFS_NO_FLAT_MEM=1`), including Test 7: 10,000-tick (100 s @ 100 Hz) vehicle physics simulation — **bit-exact** vs Win32 53-bit `0x027F` double and `0.00e+00` relative drift vs 80-bit `long double`.
+  - `test_shaders` **38/38 PASSED**; `test_d3d9_modes` **ALL PASSED** (including 2 real `LFS.exe` boots).
+- **Menu Navigation, Controls & End-to-End Solo Race Verification**:
+  - Added Win32 `vk_to_scancode()`, `WM_CHAR` for special keys, and `WM_MOUSEMOVE` pre-click synthesis for reliable single-finger menu taps; added Android `KB` text input dialog (`GameActivity.kt`), 140 ms quick-key hold, fixed default LFS wheel button bits (`H-BRK=bit0`, `GEAR+=bit4`, `GEAR-=bit5`), and `p=` / `mhz=` telemetry in `jni_bridge.cpp`.
+  - Visually verified full path from first-run setup -> `Agreement` -> `Options - Controls` (`LFS Android Touch Wheel` live axes) -> **Original LFS 0.7G Main Menu** -> **Single Player lobby** -> **live Solo XF GTI cockpit race on Blackwood GP Track**.
 
 ## Next Engineering Priorities
-1. **On-Device Helio G99 / Mali-G57 MC2 Validation (`v0.1.0-alpha.4`)**:
-   - Validate real hardware 3D FPS, warm shader-cache hits on Mali-G57, asphalt & car shadow visuals, AAudio playback, and touch driving controls on Infinix X676C.
-2. **Multi-Car AI Grid Scaling & Interactive Driving Polish**:
-   - Measure physics tick headroom with 8–12 AI cars; tune menu/drive touch controls and external gamepad support based on real device feedback.
+1. **Real-Device ARM64 Validation (`v0.1.0-alpha.5`) on Infinix X676C (Helio G99 / Mali-G57 MC2)**:
+   - Verify flat 4 GiB arena + native AArch64 FP64 JIT stability, real hardware 3D FPS (`p=`, `cpu=`, `gl=`, `mhz=`), Main Menu navigation, solo driving controls, `KB` input, and AAudio playback.
+2. **Post-Hardware Polish (`v0.1.0-alpha.6`)**:
+   - Address any ARM64 edge cases or driving ergonomics discovered on real hardware; evaluate AArch64 `d8..d15` register-cached FP blocks only if multi-car 12+ AI grids still need CPU headroom.

@@ -191,6 +191,22 @@ double read_process_rss_mb() {
     return 0.0;
 }
 
+int read_big_core_mhz() {
+    static const char* paths[] = {
+        "/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq",
+        "/sys/devices/system/cpu/cpu6/cpufreq/scaling_cur_freq",
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
+    };
+    for (const char* p : paths) {
+        std::ifstream f(p);
+        long khz = 0;
+        if (f >> khz && khz > 0) {
+            return static_cast<int>(khz / 1000);
+        }
+    }
+    return -1;
+}
+
 std::mutex g_mtx;
 std::unique_ptr<AndroidSession> g_session;
 
@@ -331,7 +347,7 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         if (log_fp) {
             std::setvbuf(stderr, nullptr, _IOLBF, 0);
         }
-        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.4) ===\n");
+        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.5) ===\n");
         std::fprintf(stderr, "GameDir: %s\nCacheDir: %s\nRequested Resolution: %ux%u\n",
                      game_dir.c_str(), cache_dir.c_str(), raw->render_w, raw->render_h);
         LOGI("Starting LFS runtime thread (dir=%s, %ux%u, log=%s)",
@@ -374,9 +390,10 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         uint64_t last_thunk_ns = 0;
         uint64_t last_thunks = 0;
         uint32_t frames_3d = 0;
+        double prev_wall_ms = 0.0;
 
         plat.on_frame_presented = [raw, &fps_t0, &fps_frames, run_t0, &last_frame_tp,
-                                   &last_thunk_ns, &last_thunks, &frames_3d](uint32_t total_frames) {
+                                   &last_thunk_ns, &last_thunks, &frames_3d, &prev_wall_ms](uint32_t total_frames) {
             auto now = std::chrono::steady_clock::now();
             double wall_ms = std::chrono::duration<double, std::milli>(now - last_frame_tp).count();
             last_frame_tp = now;
@@ -411,32 +428,36 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
             }
 
             bool should_log = (total_frames == 1) ||
-                              (frames_3d >= 1 && frames_3d <= 15) ||
+                              (frames_3d >= 1 && frames_3d <= 20) ||
+                              (frames_3d > 0 && frames_3d % 30 == 0) ||
                               (wall_ms >= 150.0) ||
                               (total_frames % 60 == 0);
             if (should_log) {
                 auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - run_t0).count();
                 double guest_cpu_ms = std::max(0.0, wall_ms - thunk_ms);
+                double p_ratio = (prev_wall_ms > 1.0) ? (guest_cpu_ms / prev_wall_ms) : 0.0;
                 double tex_mb = static_cast<double>(st.tex_vram_bytes) / (1024.0 * 1024.0);
                 double rss_mb = read_process_rss_mb();
+                int mhz = read_big_core_mhz();
                 std::fprintf(stderr,
-                    "[TELEM] f=%u(3d=%u) t=%lldms fps=%.1f wall=%.1fms cpu=%.1fms thunk=%.1fms(n=%llu) "
+                    "[TELEM] f=%u(3d=%u) t=%lldms fps=%.1f wall=%.1fms cpu=%.1fms(p=%.2f) thunk=%.1fms(n=%llu) "
                     "gl=%.1fms buf=%.1fKB(%u) link=%.1fms(hit=%u,miss=%u) swap=%.1fms "
-                    "draws=%u(sh=%u) fbo=%u tex=%.1fMB rss=%.1fMB\n",
+                    "draws=%u(sh=%u) fbo=%u tex=%.1fMB rss=%.1fMB mhz=%d\n",
                     total_frames, frames_3d, static_cast<long long>(elapsed),
-                    raw->fps.load(std::memory_order_relaxed), wall_ms, guest_cpu_ms, thunk_ms,
+                    raw->fps.load(std::memory_order_relaxed), wall_ms, guest_cpu_ms, p_ratio, thunk_ms,
                     static_cast<unsigned long long>(dthunks),
                     st.gl_draw_ms, static_cast<double>(st.gl_bufdata_bytes) / 1024.0, st.gl_bufdata_calls,
                     st.gl_link_ms, st.cache_hits, st.cache_misses, st.swap_ms,
-                    st.draws, st.shader_draws, st.fbo_switches, tex_mb, rss_mb);
+                    st.draws, st.shader_draws, st.fbo_switches, tex_mb, rss_mb, mhz);
                 std::fflush(stderr);
-                LOGI("TELEM f=%u(3d=%u) fps=%.1f wall=%.1fms cpu=%.1fms gl=%.1fms buf=%.0fKB link=%.1fms(h=%u/m=%u) swap=%.1fms sh=%u tex=%.0fMB rss=%.0fMB",
+                LOGI("TELEM f=%u(3d=%u) fps=%.1f wall=%.1fms cpu=%.1fms(p=%.2f) gl=%.1fms buf=%.0fKB link=%.1fms(h=%u/m=%u) swap=%.1fms sh=%u tex=%.0fMB rss=%.0fMB mhz=%d",
                      total_frames, frames_3d, raw->fps.load(std::memory_order_relaxed),
-                     wall_ms, guest_cpu_ms, st.gl_draw_ms,
+                     wall_ms, guest_cpu_ms, p_ratio, st.gl_draw_ms,
                      static_cast<double>(st.gl_bufdata_bytes) / 1024.0,
                      st.gl_link_ms, st.cache_hits, st.cache_misses, st.swap_ms,
-                     st.shader_draws, tex_mb, rss_mb);
+                     st.shader_draws, tex_mb, rss_mb, mhz);
             }
+            prev_wall_ms = wall_ms;
         };
         plat.init_audio = [raw](uint32_t rate, uint32_t /*ch*/) {
             return raw->audio.start(rate, [raw](int16_t* out, size_t frames) {

@@ -66,6 +66,12 @@ public:
         uintptr_t flat_base = (no_flat && no_flat[0] == '1') ? 0 : mem_.flat_arena_base();
         if (flat_base != 0) {
             uc_set_flat_mem_base(uc_, flat_base);
+            if (thread_id == 1) {
+                std::fprintf(stderr, "[CPU] Flat 4 GiB direct-memory arena + native FP64 TCG JIT active (base=0x%llx)\n",
+                             static_cast<unsigned long long>(flat_base));
+            }
+        } else if (thread_id == 1) {
+            std::fprintf(stderr, "[CPU] SoftMMU fallback mode active (flat_arena=0)\n");
         }
 
         // Map all shared guest memory regions directly backed by host pointers (zero copy!)

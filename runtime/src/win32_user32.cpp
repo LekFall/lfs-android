@@ -37,6 +37,27 @@ std::string w2a(const std::u16string& w) {
     return out;
 }
 
+uint32_t vk_to_scancode(uint8_t vk) {
+    switch (vk) {
+        case 0x1B: return 0x01; // ESC
+        case 0x0D: return 0x1C; // ENTER
+        case 0x20: return 0x39; // SPACE
+        case 0x08: return 0x0E; // BACKSPACE
+        case 0x09: return 0x0F; // TAB
+        case 0x10: return 0x2A; // SHIFT
+        case 0x11: return 0x1D; // CTRL
+        case 0x25: return 0x4B; // LEFT
+        case 0x26: return 0x48; // UP
+        case 0x27: return 0x4D; // RIGHT
+        case 0x28: return 0x50; // DOWN
+        case '1': return 0x02; case '2': return 0x03; case '3': return 0x04; case '4': return 0x05;
+        case 'Q': return 0x10; case 'W': return 0x11; case 'E': return 0x12; case 'R': return 0x13;
+        case 'A': return 0x1E; case 'S': return 0x1F; case 'D': return 0x20; case 'F': return 0x21;
+        case 'Z': return 0x2C; case 'X': return 0x2D; case 'C': return 0x2E; case 'V': return 0x2F;
+        default: return 0;
+    }
+}
+
 } // namespace
 
 void Win32State::post_message(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam) {
@@ -60,9 +81,17 @@ void Win32State::post_key_event(uint8_t vk, bool down, uint32_t char_code) {
         std::lock_guard<std::mutex> il(input_mtx_);
         input_.vk_down[vk] = down ? 1 : 0;
     }
-    post_message(main_hwnd_, down ? WM_KEYDOWN : WM_KEYUP, vk, down ? 1 : 0xC0000001u);
-    if (down && char_code) {
-        post_message(main_hwnd_, WM_CHAR, char_code, 1);
+    uint32_t scan = vk_to_scancode(vk);
+    uint32_t lp = (scan << 16) | (down ? 1u : 0xC0000001u);
+    post_message(main_hwnd_, down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
+    if (down) {
+        uint32_t ch = char_code;
+        if (ch == 0 && (vk == 0x1B || vk == 0x0D || vk == 0x20 || vk == 0x08)) {
+            ch = vk;
+        }
+        if (ch != 0) {
+            post_message(main_hwnd_, WM_CHAR, ch, (scan << 16) | 1u);
+        }
     }
 }
 
@@ -96,6 +125,10 @@ void Win32State::post_mouse_button(int button, bool down, int32_t x, int32_t y) 
         if (input_.mouse_right) wparam |= 0x0002;
     }
     uint32_t lparam = (static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF);
+    if (down) {
+        // Move cursor to tap coordinates first so single-finger menu taps immediately hover + click!
+        post_message(main_hwnd_, WM_MOUSEMOVE, wparam & ~((button == 0) ? 1u : 2u), lparam);
+    }
     uint32_t msg = (button == 0) ? (down ? WM_LBUTTONDOWN : WM_LBUTTONUP)
                                  : (down ? WM_RBUTTONDOWN : WM_RBUTTONUP);
     post_message(main_hwnd_, msg, wparam, lparam);
@@ -523,6 +556,27 @@ void Win32State::register_user32() {
         }
         c.set_ret(1);
     });
+}
+
+uint32_t vk_to_scancode(uint8_t vk) {
+    switch (vk) {
+        case 0x1B: return 0x01; // ESC
+        case 0x0D: return 0x1C; // ENTER
+        case 0x20: return 0x39; // SPACE
+        case 0x08: return 0x0E; // BACKSPACE
+        case 0x09: return 0x0F; // TAB
+        case 0x10: return 0x2A; // SHIFT
+        case 0x11: return 0x1D; // CTRL
+        case 0x25: return 0x4B; // LEFT
+        case 0x26: return 0x48; // UP
+        case 0x27: return 0x4D; // RIGHT
+        case 0x28: return 0x50; // DOWN
+        case '1': return 0x02; case '2': return 0x03; case '3': return 0x04; case '4': return 0x05;
+        case 'Q': return 0x10; case 'W': return 0x11; case 'E': return 0x12; case 'R': return 0x13;
+        case 'A': return 0x1E; case 'S': return 0x1F; case 'D': return 0x20; case 'F': return 0x21;
+        case 'Z': return 0x2C; case 'X': return 0x2D; case 'C': return 0x2E; case 'V': return 0x2F;
+        default: return 0;
+    }
 }
 
 } // namespace lfs

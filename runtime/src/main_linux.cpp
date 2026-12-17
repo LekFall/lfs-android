@@ -90,6 +90,10 @@ int main(int argc, char** argv) {
     uint32_t stop_after_3d = 10;
     uint32_t width = 960, height = 540;
     bool save_pngs = true;
+    uint32_t esc_at_3d = 0;
+    struct ScheduledClick { uint32_t at_3d = 0; int32_t x = 0; int32_t y = 0; };
+    std::vector<ScheduledClick> clicks;
+    std::vector<uint32_t> save_3d_list;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -102,6 +106,16 @@ int main(int argc, char** argv) {
         else if (a == "--width" && i + 1 < argc) width = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (a == "--height" && i + 1 < argc) height = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (a == "--no-png") save_pngs = false;
+        else if (a == "--esc-at-3d" && i + 1 < argc) esc_at_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
+        else if (a == "--click-at-3d" && i + 3 < argc) {
+            ScheduledClick sc;
+            sc.at_3d = static_cast<uint32_t>(std::atoi(argv[++i]));
+            sc.x = std::atoi(argv[++i]);
+            sc.y = std::atoi(argv[++i]);
+            clicks.push_back(sc);
+        } else if (a == "--save-3d" && i + 1 < argc) {
+            save_3d_list.push_back(static_cast<uint32_t>(std::atoi(argv[++i])));
+        }
     }
 
     auto read_rss_mb = []() -> double {
@@ -169,11 +183,29 @@ int main(int argc, char** argv) {
                 st.draws, st.shader_draws, st.fbo_switches,
                 static_cast<double>(st.tex_vram_bytes) / (1024.0 * 1024.0), read_rss_mb());
         }
-        if (save_pngs && (frames_3d == 1 || frames_3d == 3 || frames_3d == 5 || frames_3d == stop_after_3d || frame == max_frames)) {
+        bool extra_save = false;
+        for (uint32_t s3 : save_3d_list) {
+            if (frames_3d == s3) { extra_save = true; break; }
+        }
+        if (save_pngs && (frames_3d == 1 || frames_3d == 3 || frames_3d == 5 || frames_3d == stop_after_3d || frame == max_frames || extra_save)) {
             char buf[256];
             if (frames_3d > 0) std::snprintf(buf, sizeof(buf), "%s/frame_3d_%03u.png", out_dir.c_str(), frames_3d);
             else std::snprintf(buf, sizeof(buf), "%s/frame_%03u.png", out_dir.c_str(), frame);
             egl.save_png(buf);
+        }
+        if (esc_at_3d > 0 && frames_3d == esc_at_3d) {
+            std::fprintf(stderr, "[RUNNER] Injecting VK_ESCAPE down at 3d=%u\n", frames_3d);
+            rt.post_key_event(0x1B, true, 0);
+        } else if (esc_at_3d > 0 && frames_3d == esc_at_3d + 1) {
+            rt.post_key_event(0x1B, false, 0);
+        }
+        for (const auto& sc : clicks) {
+            if (frames_3d == sc.at_3d) {
+                std::fprintf(stderr, "[RUNNER] Injecting click (%d,%d) down at 3d=%u\n", sc.x, sc.y, frames_3d);
+                rt.post_mouse_button(0, true, sc.x, sc.y);
+            } else if (frames_3d == sc.at_3d + 1) {
+                rt.post_mouse_button(0, false, sc.x, sc.y);
+            }
         }
         if ((stop_after_3d > 0 && frames_3d >= stop_after_3d) || frame >= max_frames) {
             std::fprintf(stderr, "[RUNNER] Reached target (frames=%u, 3d=%u); stopping cleanly.\n", frame, frames_3d);

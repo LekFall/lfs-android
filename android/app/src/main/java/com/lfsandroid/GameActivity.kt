@@ -15,6 +15,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -79,6 +80,9 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
             },
             onExitRequested = {
                 exitToLauncher("Exited to launcher")
+            },
+            onKeyboardRequested = {
+                showTextInputDialog()
             }
         )
 
@@ -89,6 +93,39 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    }
+
+    private fun showTextInputDialog() {
+        if (exiting || isFinishing) return
+        val input = EditText(this).apply {
+            hint = "Driver name or text..."
+            isSingleLine = true
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Send Text to LFS")
+            .setView(input)
+            .setPositiveButton("Send") { _, _ ->
+                val text = input.text.toString()
+                var delay = 0L
+                for (ch in text) {
+                    val code = ch.code
+                    val vk = ch.uppercaseChar().code.coerceIn(0x20, 0x7E)
+                    uiHandler.postDelayed({ LfsNative.nativeKeyEvent(vk, true, code) }, delay)
+                    uiHandler.postDelayed({ LfsNative.nativeKeyEvent(vk, false, 0) }, delay + 25)
+                    delay += 45
+                }
+                uiHandler.postDelayed({ LfsNative.nativeKeyEvent(0x0D, true, 0x0D) }, delay + 30)
+                uiHandler.postDelayed({ LfsNative.nativeKeyEvent(0x0D, false, 0) }, delay + 90)
+                hideSystemUi()
+            }
+            .setNeutralButton("Backspace") { _, _ ->
+                LfsNative.nativeKeyEvent(0x08, true, 0x08)
+                uiHandler.postDelayed({ LfsNative.nativeKeyEvent(0x08, false, 0) }, 80)
+                hideSystemUi()
+            }
+            .setNegativeButton("Cancel") { _, _ -> hideSystemUi() }
+            .setOnDismissListener { hideSystemUi() }
+            .show()
     }
 
     private fun exitToLauncher(message: String?) {
