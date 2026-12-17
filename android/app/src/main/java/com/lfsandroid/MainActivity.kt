@@ -114,7 +114,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
         }
         val subBrand = TextView(this).apply {
-            text = "ANDROID ARM64  •  v0.1.0-alpha.7  •  Original 100 Hz Physics"
+            text = "ANDROID ARM64  •  v0.1.0-alpha.8  •  Original 100 Hz Physics"
             textSize = 11.5f
             setTextColor(Color.parseColor("#F59E0B"))
         }
@@ -496,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         val cacheFiles = shaderCacheDir.listFiles()?.sortedBy { it.name } ?: emptyList()
         val cacheTotalKb = cacheFiles.sumOf { it.length() } / 1024L
         return buildString {
-            appendLine("=== LFS-Android Diagnostics (v0.1.0-alpha.7) ===")
+            appendLine("=== LFS-Android Diagnostics (v0.1.0-alpha.8) ===")
             appendLine("Timestamp: ${Date()}")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
             appendLine("SoC / Hardware: ${hwInfo.socName} / ${Build.BOARD} / ${Build.HARDWARE}")

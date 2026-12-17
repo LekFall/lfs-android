@@ -410,14 +410,29 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
         if (log_fp) {
             std::setvbuf(stderr, nullptr, _IOLBF, 0);
         }
-        std::fprintf(stderr, "=== LFS-Android Native Runtime Log (v0.1.0-alpha.7) ===\n");
-        std::fprintf(stderr, "GameDir: %s\nCacheDir: %s\nRequested Resolution: %ux%u | Profile: %d | AutoClutch: %d | Gearbox: %d\n",
-                     game_dir.c_str(), cache_dir.c_str(), raw->render_w, raw->render_h,
-                     static_cast<int>(cfg_opts.graphics_profile),
-                     cfg_opts.auto_clutch ? 1 : 0, cfg_opts.gearbox_mode);
+        // Session identity: unique per runtime start, echoed by every log line's
+        // header so an archive can be matched to a build and a launch.
+        char session_id[64];
+        {
+            auto t = std::time(nullptr);
+            std::tm tmv{};
+            gmtime_r(&t, &tmv);
+            char stamp[32];
+            std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &tmv);
+            std::snprintf(session_id, sizeof(session_id), "%s-%d", stamp, static_cast<int>(::getpid()));
+        }
+        std::fprintf(stderr,
+            "=== LFS-Android Native Runtime Log (v%s) ===\n"
+            "Session: %s | Build: %s (%d) | Started: %s\n"
+            "GameDir: %s\nCacheDir: %s\n"
+            "Requested Resolution: %ux%u | Profile: %d | AutoClutch: %d | Gearbox: %d\n",
+            LFS_ANDROID_VERSION, session_id, LFS_ANDROID_VERSION, LFS_ANDROID_VERSION_CODE,
+            session_id, game_dir.c_str(), cache_dir.c_str(), raw->render_w, raw->render_h,
+            static_cast<int>(cfg_opts.graphics_profile),
+            cfg_opts.auto_clutch ? 1 : 0, cfg_opts.gearbox_mode);
         lfs::prepare_game_config(game_dir, cfg_opts);
-        LOGI("Starting LFS runtime thread (dir=%s, %ux%u, profile=%d, log=%s)",
-             game_dir.c_str(), raw->render_w, raw->render_h,
+        LOGI("Starting LFS runtime thread (session=%s, dir=%s, %ux%u, profile=%d, log=%s)",
+             session_id, game_dir.c_str(), raw->render_w, raw->render_h,
              static_cast<int>(cfg_opts.graphics_profile), log_path.c_str());
 
         // Pre-initialize EGL early so GPU/EGL/GLES parameters are always logged in diagnostics

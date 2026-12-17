@@ -16,8 +16,6 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -26,6 +24,9 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -100,7 +101,6 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         super.onCreate(savedInstanceState)
         settings = SettingsStore(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        hideSystemUi()
 
         LfsNative.listener = this
 
@@ -134,6 +134,9 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
         root.addView(surfaceView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         root.addView(controlsView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         setContentView(root)
+
+        // Immersive mode only after the content view exists and the DecorView is ready.
+        window.decorView.post { hideSystemUi() }
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -362,23 +365,15 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback, SensorEventLis
     }
 
     private fun hideSystemUi() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let { ic ->
-                ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                ic.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                )
+        // API 30+: WindowInsetsControllerCompat. It resolves to the platform
+        // WindowInsetsController on API 30+ and to the legacy
+        // systemUiVisibility flags on API 26-29, and it is a no-op-safe call
+        // before the DecorView exists (unlike PhoneWindow.getInsetsController()).
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

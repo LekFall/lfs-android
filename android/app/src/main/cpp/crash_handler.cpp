@@ -96,6 +96,9 @@ void write_crash_file(const char* kind, int sig, int code, void* fault) {
     if (fd < 0) return;
 
     write_str(fd, "=== NATIVE CRASH ===\n");
+    write_str(fd, "build: " LFS_ANDROID_VERSION " (");
+    write_int(fd, LFS_ANDROID_VERSION_CODE);
+    write_str(fd, ")\n");
     write_str(fd, "kind: ");
     write_str(fd, kind);
     write_str(fd, "\nsignal: ");
