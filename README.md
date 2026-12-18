@@ -12,11 +12,13 @@ LFS Android runs the unmodified PC build of Live for Speed 0.7G directly on Andr
 
 Pre-release builds and complete corresponding source archives are available on the [GitHub Releases](https://github.com/LekFall/lfs-android/releases) page:
 
-- **Latest pre-release:** `v1.0.0-alpha` (`lfs-android-v1.0.0-alpha-arm64.apk`)
+- **Latest pre-release:** [`v1.0.0-alpha`](https://github.com/LekFall/lfs-android/releases/tag/v1.0.0-alpha) (build 14, `lfs-android-v1.0.0-alpha-arm64.apk`)
 - Verify integrity with the accompanying `.sha256` checksum file.
 - Full corresponding source code (including pinned Unicorn 2 and patches) is attached to each release.
 
 > No copyrighted Live for Speed game files are bundled in the APK or this repository.
+
+> **Build 14 testing status:** Winsock cleanup, RGB565 texture uploads, framebuffer copying and EGL surface recovery were improved. Blackwood rendering and driving were tested on Linux/Mesa. The released Android APK still needs on-device verification; the FPS reported below is from earlier alpha builds.
 
 ## Features
 
@@ -47,6 +49,8 @@ Pre-release builds and complete corresponding source archives are available on t
 3. Open **LFS Android**, tap **IMPORT LFS FOLDER**, and select your copied LFS folder.
 4. Choose your graphics profile and steering style, then tap **DRIVE NOW**.
 
+When upgrading an existing alpha installation, install the new APK over the old one; do not uninstall or clear app data first. Back up important game files and settings before updating.
+
 > **Note on automatic download:** The optional in-app `lfs.net` installer downloader is preserved in source code (with SHA-256 verification) but disabled in public builds (`lfs.enableAutoInstaller=false`) pending clarification of automated download terms with the Live for Speed developers.
 
 See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md) for detailed instructions on profiles, controls, background mode, and log export.
@@ -59,7 +63,7 @@ See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md) for detaile
 - **OS process termination:** Background resume preserves your race only while Android keeps the app process alive; if Android terminates the process under heavy memory pressure, `LFS.exe` will cold-start on the next launch.
 - **Alpha software:** Visual glitches, driver-specific OpenGL ES issues, or performance dips on large AI grids, open track configurations, or vehicle mods may occur.
 - **Diagnostics privacy:** Exported archives automatically redact known passwords, player/account names, emails, and non-loopback IPs, but you should still inspect them manually and remove any remaining personal information before sharing publicly.
-- **Alpha signing key:** Current `1.0.0-alpha` builds (`versionCode 13`, `android:debuggable="false"`) use the project's machine-generated alpha keystore (`SHA-256: 7742752f...`) to preserve in-place upgrades and imported game data for existing alpha testers. See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md#7-building--signing-notes) for details.
+- **Alpha signing key:** Current `1.0.0-alpha` builds (`versionCode 14`, `android:debuggable="false"`) use the project's machine-generated alpha keystore (`SHA-256: 7742752f...`) to preserve in-place upgrades and imported game data for existing alpha testers. See [docs/IMPORT_AND_DIAGNOSTICS.md](docs/IMPORT_AND_DIAGNOSTICS.md#7-building--signing-notes) for details.
 
 ## Building
 
@@ -81,11 +85,13 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
 ./scripts/build_android_apk.sh
 ```
 
+The published build 14 was assembled using Android SDK/NDK tooling directly because Gradle was restricted in the build environment. The standard Gradle build path above remains the intended developer workflow; byte-for-byte reproduction of build 14 has not been independently established. Local builds use your own signing key and cannot necessarily update the distributed APK in place.
+
 Technical architecture, JIT optimization notes, and Linux test commands are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Contributing & Bug Reports
 
-Pull requests, device testing reports, and bug reports are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local build setup, Linux regression tests, PR guidelines, and privacy tips before sharing diagnostics.
+Pull requests, [device testing reports](https://github.com/LekFall/lfs-android/issues/new?template=device-compatibility.md), and [bug reports](https://github.com/LekFall/lfs-android/issues/new?template=bug-report.md) are welcome. See the [release verification checklist](docs/RELEASE_CHECKLIST.md) for what has and has not been validated. See [CONTRIBUTING.md](CONTRIBUTING.md) for local build setup, Linux regression tests, PR guidelines, and privacy tips before sharing diagnostics.
 
 ## Legal & licensing
 

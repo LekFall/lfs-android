@@ -95,7 +95,7 @@ See the **Building** section of [README.md](../README.md). Requirements:
 
 ### Signing & Upgrades
 - All `alpha` releases (`v0.1.0-alpha.*` and `v1.0.0-alpha`) use `applicationId = com.lfsandroid` and are signed with the project's machine-generated alpha keystore (certificate SHA-256: `7742752fff8ee2f577790f6a7cb77f3be0d49090e9e58bdb6b8721c2cbfd9054`, never committed to Git).
-- Starting with `versionCode 12` (current: `versionCode 13`), release builds use Gradle's `assembleRelease` build type (`android:debuggable="false"`) signed with the same certificate so upgrades install cleanly over earlier alpha builds without losing imported LFS files or settings.
+- Starting with `versionCode 12` (current: `versionCode 14`), release APKs are built without debugging (`android:debuggable="false"`) and signed with the same certificate to support in-place upgrades. Build 14 was assembled directly using SDK/NDK tooling rather than Gradle. Back up important game data before updating; do not uninstall the existing app.
 - **Production release migration options (for future public `1.0.0` release):**
   1. **Dedicated release keystore on clean stable launch:** Generate a separate offline production keystore (with non-default CN/passwords, stored securely offline) and instruct alpha testers to back up `Android/data/com.lfsandroid/files/LFS` before uninstalling the alpha build and re-importing.
-  2. **Parallel package ID:** Keep `com.lfsandroid.alpha` for alpha builds and publish production-signed builds under `com.lfsandroid`.
+  2. **Parallel package ID:** A future build may use a separate application ID so it can coexist with the current `com.lfsandroid` alpha. Existing data will not automatically migrate between package IDs.

@@ -27,7 +27,16 @@ cd android && ./gradlew --no-daemon -Plfs.enableAutoInstaller=true assembleDebug
 
 ## Running Native Regression Tests (Linux)
 
+From the repository root, prepare the pinned patched Unicorn, build the host library, configure the runtime and generate synthetic NSIS test fixtures (no proprietary game files are needed for fixture generation):
+
 ```bash
+./scripts/bootstrap_deps.sh
+cmake -S work/third_party/unicorn -B work/build/unicorn-linux -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=x86 \
+  -DUNICORN_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF
+ninja -C work/build/unicorn-linux -j1 unicorn
+cmake -S runtime -B work/build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+python3 scripts/make_nsis_fixtures.py runtime/tests/data
 ninja -C work/build/linux -j1 test_core test_nsis test_d3d9_modes test_shaders lfs_runner
 
 ./work/build/linux/test_core                            # Flat Arena mode
@@ -36,6 +45,8 @@ LFS_NO_FLAT_MEM=1 ./work/build/linux/test_core          # SoftMMU fallback parit
 ./work/build/linux/test_d3d9_modes                      # D3D9 modes & G16R16
 EGL_PLATFORM=surfaceless ./work/build/linux/test_shaders
 ```
+
+Some runtime/boot checks may require a legally obtained local LFS 0.7G installation. Never commit that installation. See [the release checklist](docs/RELEASE_CHECKLIST.md) for device testing and release verification.
 
 ## Pull Request Guidelines
 

@@ -8,7 +8,7 @@ No copyrighted Live for Speed game binaries, textures, tracks, cars, or audio as
 
 ## 1. Original Project Code
 - **Scope:** Original C/C++ runtime (`runtime/src/`, `runtime/include/`, `runtime/tests/`, `runtime/tools/`), Android JNI bridge (`android/app/src/main/cpp/`), build/patch scripts (`scripts/`), and pure-Java Android UI (`android/app/src/main/java/com/lfsandroid/`).
-- **License:** **GNU General Public License, Version 2 only (`GPL-2.0-only`)** — see [LICENSE](LICENSE) and [COPYING.GPLv2](COPYING.GPLv2).
+- **License:** **GNU General Public License, Version 2 only (`GPL-2.0-only`)** — see [LICENSE](LICENSE), [LICENSE-NOTICE.md](LICENSE-NOTICE.md) and [COPYING.GPLv2](COPYING.GPLv2).
 - This notice applies strictly to original LFS Android code and does **not** relicense any third-party component.
 
 ---
