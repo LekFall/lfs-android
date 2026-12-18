@@ -55,8 +55,9 @@ Build steps:
   python3 scripts/patch_unicorn.py
   ./scripts/build_android_apk.sh
 
-To build without the built-in lfs.net downloader (manual folder import only):
-  cd android && ./gradlew --no-daemon -Plfs.enableAutoInstaller=false assembleDebug
+The built-in lfs.net downloader is disabled by default (lfs.enableAutoInstaller=false).
+To enable it in a local test build:
+  cd android && ./gradlew --no-daemon -Plfs.enableAutoInstaller=true assembleDebug
 
 See LICENSE, COPYING.GPLv2, and THIRD_PARTY_LICENSES.md for licensing details.
 EOF

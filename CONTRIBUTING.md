@@ -20,9 +20,9 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
 ./scripts/build_android_apk.sh
 ```
 
-To disable the built-in official installer downloader (keeping manual SAF folder import):
+The built-in `lfs.net` downloader is disabled by default (`lfs.enableAutoInstaller=false`). To enable it in a local test build:
 ```bash
-cd android && ./gradlew --no-daemon -Plfs.enableAutoInstaller=false assembleDebug
+cd android && ./gradlew --no-daemon -Plfs.enableAutoInstaller=true assembleDebug
 ```
 
 ## Running Native Regression Tests (Linux)

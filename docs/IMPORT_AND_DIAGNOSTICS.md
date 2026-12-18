@@ -4,21 +4,15 @@
 
 LFS Android does **not** include any copyrighted Live for Speed game files. You can install the game in two ways (no root required):
 
-### A. Automatic In-App Installer (Recommended)
-1. Install and open **LFS Android** (Android 8.0+ / API 26+, `arm64-v8a`).
-2. Tap **DOWNLOAD LFS** on the main launcher screen.
-3. The app downloads the official free Windows installer (`LFS_S3_7G_setup.exe`, ~520 MB / `547,029,815` bytes) over HTTPS directly from `https://www.lfs.net/file_lfs.php?name=LFS_S3_7G_setup.exe`.
-   - Supports HTTP `Range` / `If-Range` resumable downloads, pause, resume, cancel, automatic retry on network drops, and background progress notifications.
-   - Verifies exact file size (`547,029,815` bytes) and SHA-256 (`95f5af14cc79d0a0b1452d5cd257755f912b73dc06417434954ea06889848662`) before extraction; corrupted or tampered files are rejected and deleted.
-   - Maintainers can disable the built-in downloader at build time (`-Plfs.enableAutoInstaller=false`) while keeping manual folder import fully functional.
-4. Once downloaded, the native ARM64 NSIS/LZMA extractor unpacks the files into a staging directory, verifies integrity, atomically activates `Android/data/com.lfsandroid/files/LFS/` (preserving any previous installation as a timestamped backup folder), and deletes the temporary `.exe` installer.
-
-### B. Manual Folder Import
+### A. Manual Folder Import (Public Release Default)
 1. Install **Live for Speed 0.7G** on a PC (from [lfs.net](https://www.lfs.net/)) and copy the entire `LFS` folder (containing `LFS.exe` and `data/`) to your Android device.
 2. Open **LFS Android** and tap **IMPORT LFS FOLDER**.
 3. Select the folder that directly contains `LFS.exe` and `data/`.
-   - Files are copied once into `Android/data/com.lfsandroid/files/LFS/`.
-   - Existing valid installations are detected automatically and are never re-downloaded without your action.
+   - Files are copied once into `Android/data/com.lfsandroid/files/LFS/` using Android's standard `DocumentsContract` SAF API.
+   - Existing valid installations persist across APK updates.
+
+### B. Optional In-App Installer (Disabled by Default in Public Builds)
+The source tree includes an optional HTTPS resumable downloader + native ARM64 NSIS/LZMA extractor (`LfsDownloader.java`, `InstallManager.java`, `nsis_extract.cpp`) that verifies exact file size (`547,029,815` bytes) and SHA-256 (`95f5af14cc79d0a0b1452d5cd257755f912b73dc06417434954ea06889848662`) before extraction. It is **disabled by default in public builds** (`lfs.enableAutoInstaller=false` in `android/gradle.properties`) pending clarification of automated download terms with the Live for Speed developers, and can be enabled in local builds via `-Plfs.enableAutoInstaller=true`.
 
 ---
 
@@ -101,7 +95,7 @@ See the **Building** section of [README.md](../README.md). Requirements:
 
 ### Signing & Upgrades
 - All `alpha` releases (`v0.1.0-alpha.*` and `v1.0.0-alpha`) use `applicationId = com.lfsandroid` and are signed with the project's machine-generated alpha keystore (certificate SHA-256: `7742752fff8ee2f577790f6a7cb77f3be0d49090e9e58bdb6b8721c2cbfd9054`, never committed to Git).
-- Starting with `versionCode 12`, release builds use Gradle's `assembleRelease` build type (`android:debuggable="false"`) signed with the same certificate so upgrades install cleanly over earlier alpha builds without losing imported LFS files or settings.
+- Starting with `versionCode 12` (current: `versionCode 13`), release builds use Gradle's `assembleRelease` build type (`android:debuggable="false"`) signed with the same certificate so upgrades install cleanly over earlier alpha builds without losing imported LFS files or settings.
 - **Production release migration options (for future public `1.0.0` release):**
   1. **Dedicated release keystore on clean stable launch:** Generate a separate offline production keystore (with non-default CN/passwords, stored securely offline) and instruct alpha testers to back up `Android/data/com.lfsandroid/files/LFS` before uninstalling the alpha build and re-importing.
   2. **Parallel package ID:** Keep `com.lfsandroid.alpha` for alpha builds and publish production-signed builds under `com.lfsandroid`.

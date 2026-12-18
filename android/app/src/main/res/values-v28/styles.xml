@@ -1,13 +1,13 @@
 <resources>
-    <style name="Theme.LfsAndroid" parent="Theme.AppCompat.NoActionBar">
+    <style name="Theme.LfsAndroid" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0A0E14</item>
         <item name="android:colorBackground">#0A0E14</item>
         <item name="android:statusBarColor">#0A0E14</item>
         <item name="android:navigationBarColor">#0A0E14</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
-        <item name="colorAccent">#F59E0B</item>
-        <item name="colorPrimary">#162030</item>
-        <item name="colorPrimaryDark">#0A0E14</item>
+        <item name="android:colorAccent">#F59E0B</item>
+        <item name="android:colorPrimary">#162030</item>
+        <item name="android:colorPrimaryDark">#0A0E14</item>
     </style>
 
     <style name="Theme.LfsAndroid.Splash" parent="Theme.LfsAndroid">

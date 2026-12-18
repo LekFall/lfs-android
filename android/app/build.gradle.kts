@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -9,9 +8,9 @@ android {
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        val appVersionCode = 12
+        val appVersionCode = 13
         val appVersionName = "1.0.0-alpha"
-        val enableAutoInstaller = (project.findProperty("lfs.enableAutoInstaller") as? String)?.toBoolean() ?: true
+        val enableAutoInstaller = (project.findProperty("lfs.enableAutoInstaller") as? String)?.toBoolean() ?: false
 
         applicationId = "com.lfsandroid"
         minSdk = 26
@@ -73,9 +72,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     buildFeatures {
         buildConfig = true
@@ -89,8 +85,7 @@ android {
     }
 }
 
+// Intentionally empty: zero AndroidX, zero Kotlin stdlib, zero Apache-2.0 runtime dependencies.
+// Uses only the standard Android Platform SDK so the APK is cleanly compatible with GPL-2.0-only Unicorn 2.
 dependencies {
-    implementation("androidx.core:core-ktx:1.12.0")
-    implementation("androidx.appcompat:appcompat:1.6.1")
-    implementation("androidx.documentfile:documentfile:1.0.1")
 }
