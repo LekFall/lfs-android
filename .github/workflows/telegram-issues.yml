@@ -1,0 +1,77 @@
+name: Telegram issue notifications
+
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.event_name != 'issue_comment' || !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send Telegram notification
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+          import urllib.error
+
+          token = os.environ.get("BOT_TOKEN")
+          chat = os.environ.get("CHAT_ID")
+          if not token or not chat:
+              print("Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in repository Actions secrets.")
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+              event = json.load(f)
+          kind = os.environ["GITHUB_EVENT_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          if kind == "workflow_dispatch":
+              message = f"✅ {repo}: Telegram notifications connected."
+          else:
+              issue = event["issue"]
+              action = event.get("action", "")
+              if kind == "issue_comment":
+                  label = "💬 New issue comment"
+                  sender = event["comment"]["user"]["login"]
+                  url = event["comment"]["html_url"]
+              else:
+                  label = "🐞 New issue" if action == "opened" else "🔄 Reopened issue"
+                  sender = event["sender"]["login"]
+                  url = issue["html_url"]
+              title = issue["title"][:300]
+              message = f"{label} · {repo}\n#{issue['number']} — {title}\nBy: @{sender}\n{url}"
+
+          data = json.dumps({"chat_id": chat, "text": message, "link_preview_options": {"is_disabled": True}}).encode("utf-8")
+          request = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=data,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  result = json.load(response)
+              if not result.get("ok"):
+                  print("Telegram rejected the request.")
+                  sys.exit(1)
+          except urllib.error.HTTPError as error:
+              print(f"Telegram HTTP status: {error.code}")
+              sys.exit(1)
+          except Exception:
+              print("Telegram request failed.")
+              sys.exit(1)
+          print("Telegram notification sent.")
+          PY
