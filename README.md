@@ -2,6 +2,14 @@
   <img src="logo.png" alt="LFS Android" width="160">
 </p>
 
+<p align="center">
+  <a href="https://github.com/LekFall/lfs-android/releases/download/v1.0.0-alpha/lfs-android-v1.0.0-alpha-arm64.apk">
+    <img src="https://img.shields.io/badge/DOWNLOAD-APK-9CF33D?style=for-the-badge&amp;logo=android&amp;logoColor=white&amp;labelColor=20252B" alt="DOWNLOAD APK" width="300">
+  </a>
+  <br>
+  <sub>Android 8.0+ · ARM64 · 4.3 MiB · Alpha</sub>
+</p>
+
 # LFS Android
 
 An unofficial native ARM64 Android runtime and launcher for the original **Live for Speed 0.7G** (`LFS.exe`).
