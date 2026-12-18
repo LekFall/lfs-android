@@ -928,13 +928,18 @@ void D3d9Backend::upload_texture_level(D3dTextureObj& tex, uint32_t level) {
     const auto* src = static_cast<const uint8_t*>(mem_.to_host(lv.guest_buf, lv.pitch * lv.h));
     if (!src) return;
     std::vector<uint8_t> rgba;
-    convert_d3d_pixels_to_rgba(tex.format, lv.w, lv.h, src, lv.pitch, rgba);
+    // GLES rejects RGBA updates to RGB565 storage. The guest RGB565 rows
+    // already match the packed GLES layout, including on odd-width textures.
+    const bool packed = tex.gl_internal_fmt == GL_RGB565;
+    if (!packed) convert_d3d_pixels_to_rgba(tex.format, lv.w, lv.h, src, lv.pitch, rgba);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex.gl_tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexSubImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), 0, 0,
                     static_cast<GLsizei>(lv.w), static_cast<GLsizei>(lv.h),
-                    GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+                    packed ? GL_RGB : GL_RGBA,
+                    packed ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE,
+                    packed ? src : rgba.data());
     // Restore unit 0 texture cleanly
     glBindTexture(GL_TEXTURE_2D, last_gl_tex_[0] ? last_gl_tex_[0] : white_tex_);
 }
@@ -2253,6 +2258,12 @@ bool D3d9Backend::init() {
             GLenum gl_filter = (filter == 1) ? GL_NEAREST : GL_LINEAR;
             GLuint src_fbo = src->is_backbuffer ? 0 : src->gl_fbo;
             GLuint dst_fbo = dst->is_backbuffer ? 0 : dst->gl_fbo;
+            // LFS issues identity StretchRects on the same target during loading.
+            // GLES rejects a blit when both attachments refer to the same image.
+            if (src == dst && sl == dl && st == dt && sr == dr && sb == db) {
+                c.set_ret(0);
+                return;
+            }
             glDisable(GL_SCISSOR_TEST);
             glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fbo);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst_fbo);

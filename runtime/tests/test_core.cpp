@@ -934,6 +934,11 @@ int main() {
 
         CHECK(ncpu->call_stdcall(f_startup, {0x0202, wsadata}) == 0);
 
+        // Failed startup may leave INVALID_SOCKET for the cleanup path.
+        CHECK(ncpu->call_stdcall(f_close, {0xFFFFFFFFu}) == 0xFFFFFFFFu);
+        CHECK(ncpu->call_stdcall(f_lasterr, {}) == 10038u);
+        std::puts("[PASS] Invalid socket cleanup returned WSAENOTSOCK");
+
         // 10a. Bind + listen on 127.0.0.1:0, verify getsockname
         uint32_t srv = ncpu->call_stdcall(f_socket, {2, 1, 0});
         CHECK(srv != 0xFFFFFFFFu);
@@ -1028,6 +1033,9 @@ int main() {
         CHECK(nmem.read<uint32_t>(nev_va + 0) == 0x20u); // FD_CLOSE!
         CHECK(nmem.read<int32_t>(nev_va + 4 + 5 * 4) == 0); // iErrorCode[FD_CLOSE_BIT=5] == 0
         CHECK(ncpu->call_stdcall(f_close, {peer}) == 0u);
+        // Cleanup after a failed connection can close the same socket twice.
+        CHECK(ncpu->call_stdcall(f_close, {peer}) == 0xFFFFFFFFu);
+        CHECK(ncpu->call_stdcall(f_lasterr, {}) == 10038u); // WSAENOTSOCK
 
         // 10e. Failed non-blocking connect (closed port) -> FD_CONNECT with iErrorCode[4] == WSAECONNREFUSED (10061)
         uint32_t closed_srv = ncpu->call_stdcall(f_socket, {2, 1, 0});

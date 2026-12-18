@@ -572,25 +572,40 @@ Java_com_lfsandroid_LfsNative_nativeStart(JNIEnv* env, jclass,
             if (!raw->surface_alive.load(std::memory_order_acquire)) return false;
             return raw->init_egl(w, h);
         };
-        plat.swap_buffers = [raw]() {
+        plat.swap_buffers = [raw, &exit_reason, recovering = false]() mutable {
             std::lock_guard<std::mutex> egl_lk(raw->egl_mtx);
-            if (raw->surface_alive.load(std::memory_order_acquire)) {
-                if (raw->pending_window) {
-                    raw->reattach_egl_surface_locked();
+            if (!raw->surface_alive.load(std::memory_order_acquire)) return;
+            if (raw->pending_window) {
+                // This frame was drawn on the old surface. Wait for a complete
+                // frame on the replacement before presenting its backbuffer.
+                if (raw->reattach_egl_surface_locked()) {
+                    recovering = false;
+                    return;
                 }
-                if (raw->egl_dpy != EGL_NO_DISPLAY && raw->egl_surf != EGL_NO_SURFACE) {
-                    if (!eglSwapBuffers(raw->egl_dpy, raw->egl_surf)) {
-                        EGLint err = eglGetError();
-                        if (err == EGL_CONTEXT_LOST) {
-                            LOGE("EGL_CONTEXT_LOST during eglSwapBuffers; stopping session cleanly");
-                            std::fprintf(stderr, "[EGL] EGL_CONTEXT_LOST during eglSwapBuffers -> clean stop\n");
-                            raw->egl_context_lost.store(true, std::memory_order_release);
-                            raw->stop_requested.store(true, std::memory_order_release);
-                            if (raw->runtime) raw->runtime->request_stop();
-                        }
-                    }
+            } else if (raw->egl_dpy != EGL_NO_DISPLAY && raw->egl_surf != EGL_NO_SURFACE) {
+                if (eglSwapBuffers(raw->egl_dpy, raw->egl_surf)) {
+                    recovering = false;
+                    return;
+                }
+                const EGLint err = eglGetError();
+                std::fprintf(stderr, "[EGL] swap failed at frame %u: 0x%x\n",
+                             raw->frames.load(std::memory_order_relaxed), err);
+                // A stale EGLSurface can leave the last loading frame on screen
+                // while the game keeps running. Keep the context and retry once
+                // on the next frame, without reading back or copying any pixels.
+                if (!recovering && err == EGL_BAD_SURFACE && raw->egl_window) {
+                    recovering = true;
+                    ANativeWindow_acquire(raw->egl_window);
+                    raw->pending_window = raw->egl_window;
+                    if (raw->reattach_egl_surface_locked()) return;
+                }
+                if (err == EGL_CONTEXT_LOST) {
+                    raw->egl_context_lost.store(true, std::memory_order_release);
                 }
             }
+            exit_reason = "Unable to present the game surface (EGL). Please restart the game.";
+            LOGE("%s", exit_reason.c_str());
+            if (raw->runtime) raw->runtime->request_stop();
         };
         auto run_t0 = std::chrono::steady_clock::now();
         auto last_frame_tp = run_t0;

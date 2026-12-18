@@ -79,7 +79,9 @@ public final class GameActivity extends Activity
                     }
                 }
 
-                if (phase == 0 && frames == 0) {
+                if (driving) {
+                    controlsView.setLoadingBannerText("");
+                } else if (phase == 0 && frames == 0) {
                     controlsView.setLoadingBannerText("Initializing Live for Speed engine...");
                 } else if (phase == 1 && frames >= 2 && frames <= 195) {
                     controlsView.setLoadingBannerText("Loading track, shaders & textures... (#" + frames + ")");

@@ -698,9 +698,10 @@ void Win32State::register_misc() {
     R("WS2_32.DLL", "closesocket", 1, [this](ThunkCall& c) {
         int fd = -1;
         {
-            std::lock_guard<std::mutex> lock(mtx_);
+            std::unique_lock<std::mutex> lock(mtx_);
             auto it = sockets_.find(c.arg(0));
             if (it == sockets_.end()) {
+                lock.unlock(); // set_wsa_error also takes mtx_
                 set_wsa_error(c.cpu.thread_id(), 10038);
                 c.set_ret(0xFFFFFFFFu);
                 return;
@@ -1330,9 +1331,10 @@ void Win32State::register_misc() {
         if (fl >= 0) ::fcntl(ws.fd, F_SETFL, fl | O_NONBLOCK);
 
         {
-            std::lock_guard<std::mutex> lock(mtx_);
+            std::unique_lock<std::mutex> lock(mtx_);
             auto it = sockets_.find(s);
             if (it == sockets_.end()) {
+                lock.unlock(); // set_wsa_error also takes mtx_
                 set_wsa_error(c.cpu.thread_id(), 10038);
                 c.set_ret(0xFFFFFFFFu);
                 return;

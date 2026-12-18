@@ -8,7 +8,7 @@ android {
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        val appVersionCode = 13
+        val appVersionCode = 14
         val appVersionName = "1.0.0-alpha"
         val enableAutoInstaller = (project.findProperty("lfs.enableAutoInstaller") as? String)?.toBoolean() ?: false
 
